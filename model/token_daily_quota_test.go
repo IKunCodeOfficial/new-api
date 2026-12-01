@@ -267,7 +267,7 @@ func TestLoadOptionsFromDatabase_SkipsDailyQuotaRows(t *testing.T) {
 		common.OptionMapRWMutex.Unlock()
 	})
 
-	loadOptionsFromDatabase()
+	require.NoError(t, LoadOptionsFromDatabase())
 
 	common.OptionMapRWMutex.RLock()
 	_, hasPrefixed := common.OptionMap[prefixedKey]
