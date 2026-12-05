@@ -155,7 +155,8 @@ func RequestWooshpayAmount(c *gin.Context) {
 		paymentError(c, err)
 		return
 	}
-	if err := checkWooshpayTopUpAmount(req.Amount); err != nil {
+	purchasedUnits, err := wooshpayPurchasedUnits(req.Amount)
+	if err != nil {
 		paymentError(c, err)
 		return
 	}
@@ -165,10 +166,10 @@ func RequestWooshpayAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	if rejectInvalidCreditedQuota(c, id, getWooshpayCreditedQuota(req.Amount)) {
+	if rejectInvalidCreditedQuota(c, id, getWooshpayCreditedQuota(purchasedUnits)) {
 		return
 	}
-	_, payMoney := getWooshpayPayMoney(req.Amount, group, setting.WooshpayUnitPrice)
+	_, payMoney := getWooshpayPayMoney(req.Amount, purchasedUnits, group, setting.WooshpayUnitPrice)
 	charged, err := wooshpayFen(payMoney)
 	if err != nil {
 		paymentError(c, err)
@@ -215,7 +216,10 @@ func RequestWooshpayPay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Unsupported payment channel"))
 		return
 	}
-	if err := checkWooshpayTopUpAmount(req.Amount); err != nil {
+	// The units are converted once: the bounds, the wallet check, the price
+	// and the order all use them.
+	purchasedUnits, err := wooshpayPurchasedUnits(req.Amount)
+	if err != nil {
 		paymentError(c, err)
 		return
 	}
@@ -243,12 +247,12 @@ func RequestWooshpayPay(c *gin.Context) {
 		paymentError(c, common.NewMessage("User does not exist"))
 		return
 	}
-	if rejectInvalidCreditedQuota(c, id, getWooshpayCreditedQuota(req.Amount)) {
+	if rejectInvalidCreditedQuota(c, id, getWooshpayCreditedQuota(purchasedUnits)) {
 		return
 	}
 
 	unitPrice := setting.WooshpayUnitPrice
-	listedMoney, payMoney := getWooshpayPayMoney(req.Amount, user.Group, unitPrice)
+	listedMoney, payMoney := getWooshpayPayMoney(req.Amount, purchasedUnits, user.Group, unitPrice)
 	charged, err := wooshpayFen(payMoney)
 	if err != nil {
 		paymentError(c, err)
@@ -257,7 +261,6 @@ func RequestWooshpayPay(c *gin.Context) {
 
 	// Like epay and Waffo Pancake, the order stores the purchased units and the
 	// money actually charged, rounded to the fen.
-	purchasedUnits := wooshpayPurchasedUnits(req.Amount)
 	chargedMoney := decimal.New(charged, -2)
 
 	reference := fmt.Sprintf("new-api-wsp-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
@@ -810,50 +813,51 @@ func wooshpayRequest(ctx context.Context, account wooshpayAccount, method string
 	return common.Unmarshal(respBody, out)
 }
 
-// checkWooshpayTopUpAmount bounds the requested amount, which is in display
-// units (tokens with the Tokens quota display), by the purchased units it buys.
-func checkWooshpayTopUpAmount(amount int64) error {
+// wooshpayPurchasedUnits converts the requested amount, which is in display
+// units (tokens with the Tokens quota display), into the whole currency units
+// the order buys and credits, or returns why it cannot be bought. The quota
+// display and QuotaPerUnit are read once here; a request converts its amount
+// once and bounds, prices and stores those units, so a setting saved while it
+// runs cannot price one quantity and store another.
+func wooshpayPurchasedUnits(amount int64) (int64, error) {
 	tokensDisplay := operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens
 	quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 	// Tokens buy whole units only; a remainder would be paid for nothing.
 	if tokensDisplay && quotaPerUnit.IsPositive() && !decimal.NewFromInt(amount).Mod(quotaPerUnit).IsZero() {
-		return common.NewMessage("With the Tokens display the top-up amount must be a multiple of {{unit}} tokens", map[string]any{"unit": quotaPerUnit.String()})
+		return 0, common.NewMessage("With the Tokens display the top-up amount must be a multiple of {{unit}} tokens", map[string]any{"unit": quotaPerUnit.String()})
 	}
-	units := wooshpayPurchasedUnits(amount)
-	if amount < getWooshpayMinTopup() || units < int64(setting.WooshpayMinTopUp) {
-		return common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": getWooshpayMinTopup()})
+	units := amount
+	if tokensDisplay {
+		units = decimal.NewFromInt(amount).Div(quotaPerUnit).IntPart()
+	}
+	// Past the multiple check a Tokens amount is exactly units × QuotaPerUnit,
+	// so the units are bounded and the minimum is shown in display units.
+	minUnits := setting.WooshpayMinTopUp
+	if units < int64(minUnits) {
+		return 0, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": wooshpayMinTopupInDisplay(minUnits, tokensDisplay, quotaPerUnit)})
 	}
 	if units > setting.WooshpayMaxTopUpUnits {
 		maxAmount := decimal.NewFromInt(setting.WooshpayMaxTopUpUnits)
 		if tokensDisplay {
 			maxAmount = maxAmount.Mul(quotaPerUnit).Floor()
 		}
-		return common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": maxAmount.IntPart()})
+		return 0, common.NewMessage("Top-up amount cannot exceed {{max}}", map[string]any{"max": maxAmount.IntPart()})
 	}
-	return nil
+	return units, nil
 }
 
-// wooshpayPurchasedUnits converts the requested amount into the whole
-// currency units the order buys and credits. With the Tokens quota display
-// the amount is in tokens; checkWooshpayTopUpAmount only accepts whole units.
-func wooshpayPurchasedUnits(amount int64) int64 {
-	if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
-		return amount
-	}
-	return decimal.NewFromInt(amount).Div(decimal.NewFromFloat(common.QuotaPerUnit)).IntPart()
-}
-
-// getWooshpayCreditedQuota is the quota an order credits: the purchased units
-// at QuotaPerUnit. The top-up group ratio only scales the price.
-func getWooshpayCreditedQuota(amount int64) decimal.Decimal {
-	return decimal.NewFromInt(wooshpayPurchasedUnits(amount)).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+// getWooshpayCreditedQuota is the quota an order of units purchased units
+// credits: the units at QuotaPerUnit. The top-up group ratio only scales the
+// price.
+func getWooshpayCreditedQuota(units int64) decimal.Decimal {
+	return decimal.NewFromInt(units).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 }
 
 // getWooshpayPayMoney returns the list price and the price after the preset
-// amount discount, both in yuan. As with epay, the
+// amount discount of units purchased units, both in yuan. As with epay, the
 // top-up group ratio scales the price and the discount is keyed by the
-// requested amount.
-func getWooshpayPayMoney(amount int64, group string, unitPrice float64) (listed decimal.Decimal, charged decimal.Decimal) {
+// requested amount, the display value the customer entered.
+func getWooshpayPayMoney(amount int64, units int64, group string, unitPrice float64) (listed decimal.Decimal, charged decimal.Decimal) {
 	topUpGroupRatio := common.GetTopupGroupRatio(group)
 	if topUpGroupRatio == 0 {
 		topUpGroupRatio = 1
@@ -862,7 +866,7 @@ func getWooshpayPayMoney(amount int64, group string, unitPrice float64) (listed 
 	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(amount)]; ok && ds > 0 {
 		discount = ds
 	}
-	listed = decimal.NewFromInt(wooshpayPurchasedUnits(amount)).
+	listed = decimal.NewFromInt(units).
 		Mul(decimal.NewFromFloat(unitPrice)).
 		Mul(decimal.NewFromFloat(topUpGroupRatio))
 	return listed, listed.Mul(decimal.NewFromFloat(discount))
@@ -884,13 +888,19 @@ func wooshpayFen(yuan decimal.Decimal) (int64, error) {
 // getWooshpayMinTopup is the minimum top-up in display units: tokens with the
 // Tokens quota display.
 func getWooshpayMinTopup() int64 {
-	minTopup := setting.WooshpayMinTopUp
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		quota, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(int64(minTopup)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
-		if err != nil {
-			return common.MaxWalletQuota
-		}
-		minTopup = quota
+	tokensDisplay := operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens
+	return wooshpayMinTopupInDisplay(setting.WooshpayMinTopUp, tokensDisplay, decimal.NewFromFloat(common.QuotaPerUnit))
+}
+
+// wooshpayMinTopupInDisplay converts the minimum top-up of minUnits purchased
+// units into display units under the given quota display and QuotaPerUnit.
+func wooshpayMinTopupInDisplay(minUnits int, tokensDisplay bool, quotaPerUnit decimal.Decimal) int64 {
+	if !tokensDisplay {
+		return int64(minUnits)
 	}
-	return int64(minTopup)
+	quota, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(int64(minUnits)).Mul(quotaPerUnit))
+	if err != nil {
+		return common.MaxWalletQuota
+	}
+	return int64(quota)
 }

@@ -7572,6 +7572,7 @@
     "WooshPay is in test mode; only administrators can place test orders": "WooshPay đang ở chế độ thử nghiệm; chỉ quản trị viên mới có thể tạo đơn thử nghiệm",
     "WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings": "WooshPay không thể đưa khách hàng quay lại địa chỉ máy chủ localhost; hãy đặt địa chỉ công khai của trang trong cài đặt hệ thống",
     "WooshPay live secret keys (sk_live_) need an https:// server address in system settings": "Khóa bí mật thật của WooshPay (sk_live_) cần địa chỉ máy chủ https:// trong cài đặt hệ thống",
+    "WooshPay needs a server address in system settings without credentials, a query or a fragment": "WooshPay cần địa chỉ máy chủ trong cài đặt hệ thống không chứa thông tin đăng nhập, chuỗi truy vấn hay phân đoạn (#)",
     "The WooshPay PaymentIntent belongs to another order": "PaymentIntent WooshPay này thuộc về một đơn hàng khác",
     "The WooshPay PaymentIntent was not charged in CNY": "PaymentIntent WooshPay này không được thanh toán bằng CNY",
     "The WooshPay PaymentIntent is not in the mode of the configured secret key": "PaymentIntent WooshPay này không cùng chế độ với khóa bí mật đã cấu hình",

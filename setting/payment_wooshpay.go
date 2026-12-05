@@ -83,10 +83,17 @@ func ValidateWooshpayEnabled(secretKey string, webhookSecret string, apiBase str
 // ValidateWooshpayServerAddress checks that serverAddress, the base of the
 // pages WooshPay returns customers to, can be reached by them: an absolute
 // http(s) URL whose host is not this machine, over https with a live key.
+// The return paths are appended to it, so it may carry a path prefix but no
+// credentials, query or fragment.
 func ValidateWooshpayServerAddress(secretKey string, serverAddress string) error {
 	address, err := url.Parse(strings.TrimRight(serverAddress, "/"))
 	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Hostname() == "" {
 		return common.NewMessage("WooshPay can only be enabled once the server address in system settings is an absolute http(s) URL")
+	}
+	// The raw value is checked for a query or fragment: a bare trailing # or ?
+	// parses to an empty one.
+	if address.User != nil || strings.ContainsAny(serverAddress, "#?") {
+		return common.NewMessage("WooshPay needs a server address in system settings without credentials, a query or a fragment")
 	}
 	host := strings.TrimSuffix(strings.ToLower(address.Hostname()), ".")
 	// An IPv6 zone (fe80::1%en0) names a local interface, not another host.

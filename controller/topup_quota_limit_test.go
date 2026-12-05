@@ -228,7 +228,7 @@ func TestWooshpayGroupRatioScalesPriceNotCredit(t *testing.T) {
 	})
 
 	assert.True(t, decimal.NewFromInt(500000).Equal(getWooshpayCreditedQuota(1)))
-	listed, charged := getWooshpayPayMoney(1, "vip", setting.WooshpayUnitPrice)
+	listed, charged := getWooshpayPayMoney(1, 1, "vip", setting.WooshpayUnitPrice)
 	assert.True(t, decimal.NewFromInt(16).Equal(listed), listed.String())
 	assert.True(t, decimal.NewFromInt(16).Equal(charged), charged.String())
 	_, err := validateCreditedQuota(getWooshpayCreditedQuota(int64(common.MaxWalletQuota)))
@@ -238,7 +238,10 @@ func TestWooshpayGroupRatioScalesPriceNotCredit(t *testing.T) {
 	// credit exactly the requested tokens. A remainder is refused by /amount
 	// and /pay (TestWooshpayTokensDisplayOrderCreditsRequestedTokens).
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
-	assert.True(t, decimal.NewFromInt(1_000_000).Equal(getWooshpayCreditedQuota(1_000_000)))
+	units, err := wooshpayPurchasedUnits(1_000_000)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), units)
+	assert.True(t, decimal.NewFromInt(1_000_000).Equal(getWooshpayCreditedQuota(units)))
 }
 
 // The paid snapshot must use the amount sent to the gateway, including its

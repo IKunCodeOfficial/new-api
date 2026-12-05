@@ -7572,6 +7572,7 @@
     "WooshPay is in test mode; only administrators can place test orders": "WooshPay работает в тестовом режиме; тестовые заказы могут создавать только администраторы",
     "WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings": "WooshPay не может возвращать клиентов на адрес сервера localhost; укажите публичный адрес сайта в системных настройках",
     "WooshPay live secret keys (sk_live_) need an https:// server address in system settings": "Для боевых секретных ключей WooshPay (sk_live_) нужен адрес сервера https:// в системных настройках",
+    "WooshPay needs a server address in system settings without credentials, a query or a fragment": "WooshPay требует адрес сервера в системных настройках без учётных данных, строки запроса и фрагмента",
     "The WooshPay PaymentIntent belongs to another order": "Этот PaymentIntent WooshPay относится к другому заказу",
     "The WooshPay PaymentIntent was not charged in CNY": "Этот PaymentIntent WooshPay списан не в CNY",
     "The WooshPay PaymentIntent is not in the mode of the configured secret key": "Режим этого PaymentIntent WooshPay не совпадает с режимом настроенного секретного ключа",

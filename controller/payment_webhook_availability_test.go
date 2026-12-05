@@ -147,6 +147,15 @@ func TestWooshpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 		{"sk_live_123", "/wallet", false},
 		{"sk_live_123", "ftp://example.com", false},
 		{"sk_live_123", "https://", false},
+		// The return paths are appended to it: a path prefix is kept, while
+		// credentials, a query or a fragment, also a bare ? or #, are refused.
+		{"sk_live_123", "https://example.com/newapi/", true},
+		{"sk_live_123", "https://example.com?tenant=a", false},
+		{"sk_live_123", "https://example.com/newapi?", false},
+		{"sk_live_123", "https://example.com#", false},
+		{"sk_live_123", "https://example.com/#/wallet", false},
+		{"sk_live_123", "https://user:pass@example.com", false},
+		{"sk_live_123", "https://user@example.com/newapi", false},
 	}
 	confirmPaymentComplianceForTest(t)
 	setting.WooshpayWebhookSecret, setting.WooshpayUnitPrice, setting.WooshpayEnabled = "whsec_test", 8, true
@@ -437,6 +446,7 @@ func TestWooshpayUnavailableReasonNamesTheUnmetRequirement(t *testing.T) {
 		{"key of the other environment", func() { setting.WooshpayApiBase = "https://apitest.wooshpay.com" }, "key_base_mismatch"},
 		{"zero unit price", func() { setting.WooshpayUnitPrice = 0 }, "invalid_unit_price"},
 		{"localhost server address", func() { system_setting.ServerAddress = "http://localhost:3000" }, "invalid_server_address"},
+		{"server address with a query", func() { system_setting.ServerAddress = "https://example.com?tenant=a" }, "invalid_server_address"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

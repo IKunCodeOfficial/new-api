@@ -288,7 +288,12 @@ func TestRequestWooshpayPayCreatesOrderBeforeSession(t *testing.T) {
 
 	// Without an absolute server address there is no page to return the
 	// customer to: the checkout is refused before WooshPay is called.
-	for _, address := range []string{"", "example.com", "/", "http://localhost:3000", "http://example.com"} {
+	// The return paths are appended to it, so credentials, a query or a
+	// fragment are refused as well.
+	for _, address := range []string{
+		"", "example.com", "/", "http://localhost:3000", "http://example.com",
+		"https://example.com?tenant=a", "https://example.com/?", "https://example.com#", "https://user:pass@example.com",
+	} {
 		system_setting.ServerAddress = address
 		calls := gatewayCalls
 		out = pay()
@@ -364,6 +369,13 @@ func TestRequestWooshpayPayCreatesOrderBeforeSession(t *testing.T) {
 	out = postJSON(t, RequestWooshpayAmount, http.MethodPost, "/api/user/wooshpay/amount", `{"amount":10}`, userID)
 	require.Equal(t, "success", out["message"], out)
 	assert.Equal(t, map[string]any{"amount": "73.00"}, out["data"])
+
+	// A site served under a path prefix returns the customer under it.
+	system_setting.ServerAddress = "https://example.com/newapi/"
+	out = postJSON(t, RequestWooshpayPay, http.MethodPost, "/api/user/wooshpay/pay", `{"amount":10,"payment_method":"wooshpay"}`, userID)
+	require.Equal(t, "success", out["message"], out)
+	assert.Equal(t, "https://example.com/newapi/wallet?show_history=true", sessionBody["success_url"])
+	assert.Equal(t, "https://example.com/newapi/wallet", sessionBody["cancel_url"])
 }
 
 // With the Tokens display the amount is entered in tokens. It is bounded and
@@ -391,13 +403,35 @@ func TestWooshpayTokensDisplayOrderCreditsRequestedTokens(t *testing.T) {
 	userID := createRebateTestUser(t, 0, common.RoleCommonUser)
 	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).Update("group", "vip").Error)
 
-	assert.Error(t, checkWooshpayTopUpAmount(499_999), "below one unit of tokens")
-	assert.NoError(t, checkWooshpayTopUpAmount(setting.WooshpayMaxTopUpUnits*500_000))
-	assert.Error(t, checkWooshpayTopUpAmount((setting.WooshpayMaxTopUpUnits+1)*500_000), "the maximum applies to purchased units")
+	_, err := wooshpayPurchasedUnits(499_999)
+	assert.Error(t, err, "below one unit of tokens")
+	units, err := wooshpayPurchasedUnits(setting.WooshpayMaxTopUpUnits * 500_000)
+	assert.NoError(t, err)
+	assert.EqualValues(t, setting.WooshpayMaxTopUpUnits, units)
+	_, err = wooshpayPurchasedUnits((setting.WooshpayMaxTopUpUnits + 1) * 500_000)
+	assert.Error(t, err, "the maximum applies to purchased units")
 	// Tokens buy whole units only; a remainder is refused rather than paid
 	// for and dropped.
 	const notWholeUnits = "With the Tokens display the top-up amount must be a multiple of 500000 tokens"
-	assert.EqualError(t, checkWooshpayTopUpAmount(1_250_000), notWholeUnits)
+	_, err = wooshpayPurchasedUnits(1_250_000)
+	assert.EqualError(t, err, notWholeUnits)
+	// The minimum applies to purchased units and is shown in display units;
+	// an amount that is not a whole number of units is refused as such first.
+	setting.WooshpayMinTopUp = 2
+	units, err = wooshpayPurchasedUnits(1_000_000)
+	assert.NoError(t, err, "exactly the minimum")
+	assert.EqualValues(t, 2, units)
+	_, err = wooshpayPurchasedUnits(500_000)
+	assert.EqualError(t, err, "Top-up amount cannot be less than 1000000", "one unit below the minimum")
+	_, err = wooshpayPurchasedUnits(999_999)
+	assert.EqualError(t, err, notWholeUnits)
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+	_, err = wooshpayPurchasedUnits(2)
+	assert.NoError(t, err, "exactly the minimum")
+	_, err = wooshpayPurchasedUnits(1)
+	assert.EqualError(t, err, "Top-up amount cannot be less than 2", "one unit below the minimum")
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+	setting.WooshpayMinTopUp = 1
 	for _, handler := range []gin.HandlerFunc{RequestWooshpayAmount, RequestWooshpayPay} {
 		out := postJSON(t, handler, http.MethodPost, "/api/user/wooshpay/pay", `{"amount":1250000,"payment_method":"wooshpay"}`, userID)
 		assert.Equal(t, "error", out["message"])
@@ -407,7 +441,7 @@ func TestWooshpayTokensDisplayOrderCreditsRequestedTokens(t *testing.T) {
 	require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&orders).Error)
 	assert.Zero(t, orders)
 
-	_, payMoney := getWooshpayPayMoney(1_000_000, "vip", setting.WooshpayUnitPrice)
+	_, payMoney := getWooshpayPayMoney(1_000_000, 2, "vip", setting.WooshpayUnitPrice)
 	assert.Equal(t, "16", payMoney.String(), "2 units × 8 CNY × group ratio 2 × discount 0.5")
 	out := postJSON(t, RequestWooshpayPay, http.MethodPost, "/api/user/wooshpay/pay", `{"amount":1000000,"payment_method":"wooshpay"}`, userID)
 	require.Equal(t, "success", out["message"], out)
@@ -419,7 +453,16 @@ func TestWooshpayTokensDisplayOrderCreditsRequestedTokens(t *testing.T) {
 	require.NotNil(t, order)
 	assert.Equal(t, int64(2), order.Amount, "the order stores purchased units")
 	assert.InDelta(t, 16.0, order.Money, 1e-9)
+	// The stored units, the price and the amount WooshPay is told to collect
+	// come from one conversion of the requested tokens.
+	assert.Equal(t, "2 x top-up", priceData["product_data"].(map[string]any)["description"])
+	metadata := sessionBody["metadata"].(map[string]any)
+	assert.Equal(t, "1600", metadata["new_api_amount_charged"])
+	assert.Equal(t, "3200", metadata["new_api_amount_listed"], "2 units × 8 CNY × group ratio 2")
 
+	// The order holds units, not tokens: a display switched before the
+	// payment arrives leaves the credit unchanged.
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
 	require.NoError(t, wooshpayFulfill(t.Context(), currentWooshpayAccount(), []byte(`{"id":"pi_tokens"}`), "127.0.0.1"))
 	assert.Equal(t, common.TopUpStatusSuccess, model.GetTopUpByTradeNo(tradeNo).Status)
 	quota, err := model.GetUserQuota(userID, true)
@@ -668,10 +711,14 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 	const notAbsolute = "WooshPay can only be enabled once the server address in system settings is an absolute http(s) URL"
 	const localhost = "WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings"
 	const liveHTTPS = "WooshPay live secret keys (sk_live_) need an https:// server address in system settings"
+	// The return paths are appended to it.
+	const notPlain = "WooshPay needs a server address in system settings without credentials, a query or a fragment"
 	refusedAddresses := map[string]string{
 		"": notAbsolute, "example.com": notAbsolute, "ftp://example.com": notAbsolute,
 		"http://localhost:3000": localhost, "https://127.0.0.1": localhost, "http://[::1]": localhost, "http://0.0.0.0": localhost,
-		"http://example.com": liveHTTPS,
+		"http://example.com": liveHTTPS, "https://pay.example.com?tenant=a": notPlain,
+		"https://pay.example.com/?": notPlain, "https://pay.example.com/newapi#": notPlain,
+		"https://pay.example.com#top": notPlain, "https://user:pass@pay.example.com": notPlain, "https://user@pay.example.com/": notPlain,
 	}
 	for address, message := range refusedAddresses {
 		system_setting.ServerAddress = address

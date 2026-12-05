@@ -7572,6 +7572,7 @@
     "WooshPay is in test mode; only administrators can place test orders": "WooshPay 處於測試模式，只有管理員可以建立測試訂單",
     "WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings": "WooshPay 不能把顧客返回到 localhost 伺服器位址，請在系統設定中填寫本站的公開位址",
     "WooshPay live secret keys (sk_live_) need an https:// server address in system settings": "WooshPay 正式金鑰（sk_live_）需要在系統設定中使用 https:// 伺服器位址",
+    "WooshPay needs a server address in system settings without credentials, a query or a fragment": "WooshPay 需要系統設定中的伺服器位址不含使用者名稱密碼、查詢參數或片段（#）",
     "The WooshPay PaymentIntent belongs to another order": "該 WooshPay PaymentIntent 屬於其他訂單",
     "The WooshPay PaymentIntent was not charged in CNY": "該 WooshPay PaymentIntent 不是以人民幣（CNY）扣款",
     "The WooshPay PaymentIntent is not in the mode of the configured secret key": "該 WooshPay PaymentIntent 與目前金鑰的模式不一致",

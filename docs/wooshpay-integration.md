@@ -169,6 +169,7 @@ var WooshpayMinTopUp = 1            // 最低充值数量
 | 带主机的绝对 `http(s)` 地址 | “WooshPay can only be enabled once the server address in system settings is an absolute http(s) URL” |
 | 主机不是本机：`localhost`、`*.localhost`、`localhost.localdomain`、回环地址（`127.0.0.0/8`、`::1`、`::ffff:127.0.0.1` 等）、未指定地址（`0.0.0.0`、`::`），按 `net.ParseIP` 判断。判断前转小写、去掉末尾的 `.` 和 IPv6 zone（`%en0`） | “WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings” |
 | 密钥是 `sk_live_` 时必须是 `https://` | “WooshPay live secret keys (sk_live_) need an https:// server address in system settings” |
+| 不带用户信息（`user:pass@`）、查询串、fragment；按原始字符串检查 `?` / `#`，裸的 `?`、`#` 也拒绝。可以带路径前缀（站点部署在子路径下），返回地址直接拼在它后面 | “WooshPay needs a server address in system settings without credentials, a query or a fragment” |
 
 **单独保存 `ServerAddress` 不检查 WooshPay 规则**：WooshPay 已打开时把它改成上表不允许的地址，保存照常成功，但新充值随即停止（`isWooshpayTopUpEnabled` 为 false，充值页不再显示 WooshPay），后台 WooshPay 页显示 `invalid_server_address` 警告（见下文和 §8.1）；已打开的收银台付款仍照常入账。
 
@@ -284,7 +285,10 @@ func RechargeWooshpay(tradeNo string, callerIp string, paymentAmount string, cha
 			return ErrTopUpAmountMismatch
 		}
 		// 测试模式付款（charge.Test）只给管理员的订单入账，Webhook 和管理员补单（byAdmin）都一样，
-		// 否则返回 ErrTestPaymentForNonAdmin
+		// 否则返回 ErrTestPaymentForNonAdmin。读角色前用 lockForUpdate 锁用户行：MySQL / PostgreSQL 上
+		// 行锁持有到入账，并发的角色变更要等本事务结束；SQLite 上没有行锁，依赖其单写者机制。
+		// 所有充值入账都是先锁订单行、再锁 / 更新用户行，加锁顺序一致；非测试款不加这把锁。
+		// 这把行锁目前只在 SQLite 上跑过测试，MySQL / PostgreSQL 上未实测
 		// quota = Amount × QuotaPerUnit，严格换算，与 RechargeWaffoPancake / 易支付相同
 		// applyGatewayCharge(tx, topUp, charge)
 		// creditTopUpQuota(tx, topUp.UserId, quota, nil)   // 不写 stripe_customer
@@ -374,7 +378,8 @@ fen := payMoney.Shift(2).Round(0) // ×100，四舍五入（half away from zero�
 - `amount` 不小于 `getWooshpayMinTopup()`（展示单位；Tokens 模式下为 `WooshpayMinTopUp × QPU`），且 `units` 在 `[WooshpayMinTopUp, 10000]` 区间内；上限作用于购买数量，超限提示按展示单位给出。
 - Tokens 展示模式下 `amount` 必须是 `QuotaPerUnit` 的整数倍。
 - 只约束实际扣款：折扣后的 `fen` 必须 `> 0`（否则 “Payment amount is too low”），并且不超过 `99,999,999` 分（即 999,999.99 元；WooshPay PaymentIntent 的 amount 最多 8 位，`setting.WooshpayMaxMinorAmount`），否则 `/amount` 和 `/pay` 都返回 “Payment amount is too high”。未折扣的标价（`listed`）不参与校验：例如单价 160,000 元、购买 100 个单位时标价是 1,600,000,000 分，超出 8 位，但 0.05 的预设折扣后实扣 80,000,000 分，订单照常创建，metadata 里不写 `new_api_amount_listed`。
-- 调用 `rejectInvalidCreditedQuota(c, uid, getWooshpayCreditedQuota(amount))`（`units × QPU`，不含分组倍率），提前挡住会让钱包溢出的订单。
+- 调用 `rejectInvalidCreditedQuota(c, uid, getWooshpayCreditedQuota(units))`（`units × QPU`，不含分组倍率），提前挡住会让钱包溢出的订单。
+- `units` 在一次请求里只换算一次：`wooshpayPurchasedUnits(amount)` 读一次额度展示模式和 `QuotaPerUnit`，做上面的整数倍和上下限校验并返回 `units`；`/amount` 和 `/pay` 的钱包容量校验、计价（`getWooshpayPayMoney(amount, units, ...)`，折扣仍按 `amount` 查）和写订单都复用这个值。这样请求进行中管理员切换展示模式或改 `QuotaPerUnit`，也不会出现按 1 个单位计价、却存成 500000 个单位的订单。
 
 ### 6.2 `RequestWooshpayAmount`：`POST /api/user/wooshpay/amount`
 
@@ -385,8 +390,8 @@ fen := payMoney.Shift(2).Round(0) // ×100，四舍五入（half away from zero�
 1. 请求开始时读一次账号（密钥、API Base），后续的管理员判断、建会话和返佣快照里的测试模式都用这份快照。
 2. 只有 WooshPay 已打开且账号配置完整（`setting.WooshpayEnabled && isWooshpayWebhookEnabled()`）时：测试密钥下的非管理员先被拒绝（“WooshPay is in test mode; only administrators can place test orders”），他们看不到服务器地址的提示，也不会因此记 Error；然后按 §4.1 的规则校验 `ServerAddress`：不合格就记 Error 日志（带 `alert=wooshpay_checkout_failed`，见 §10）并返回 “Payment return address is not configured; set the server address in system settings”，不调网关、不建订单。放在可用性检查之前是为了把原因说清楚；WooshPay 没打开的站点不会记这条 Error。
 3. `wooshpayTopUpUnavailable(account, role)` 不为空时直接返回：未启用是 “WooshPay payment is not enabled”，测试密钥下非管理员是测试模式提示。
-4. 要求 `req.PaymentMethod == model.PaymentMethodWooshpay`；检查金额上下限。
-5. 用 `common.ValidateRedirectURL` 校验 SuccessURL 和 CancelURL。为空时 SuccessURL 默认 `<ServerAddress>/wallet?show_history=true`（与 Waffo 一致，付款后打开充值记录），CancelURL 默认 `<ServerAddress>/wallet`；返回地址前缀是 `ServerAddress` 去掉末尾 `/`。
+4. 要求 `req.PaymentMethod == model.PaymentMethodWooshpay`；用 `wooshpayPurchasedUnits` 换算购买数量并检查金额上下限，之后各步都用这一个 `units`（§6.1）。
+5. 用 `common.ValidateRedirectURL` 校验 SuccessURL 和 CancelURL。为空时 SuccessURL 默认 `<ServerAddress>/wallet?show_history=true`（与 Waffo 一致，付款后打开充值记录），CancelURL 默认 `<ServerAddress>/wallet`；返回地址前缀是 `ServerAddress` 去掉末尾 `/`；带路径前缀时保留，如 `https://example.com/newapi/` 得到 `https://example.com/newapi/wallet`。`ServerAddress` 带用户信息、查询串或 fragment 时第 2 步已拒绝（§4.1）。
 6. 读取单价，后续计价、建会话、建订单和返佣快照都用它和第 1 步的账号。生成 TradeNo，按 §6.1 计算 `listed`、`fen`。
 7. **先插入 pending 订单**（带 `Pricing` 快照，返佣实付快照在插入时写入，见 §5.4）。插入失败时还没有 Checkout Session，顾客也拿不到支付链接，所以只记 Error 日志 `WooshPay top-up order insert failed, no Checkout Session created ...`（不带 `alert=wooshpay_paid_not_credited`），返回 “Failed to create order”，不调网关。
 8. **再建 Checkout Session**：
@@ -591,7 +596,7 @@ selfRoute.POST("/wooshpay/amount", controller.RequestWooshpayAmount)
 | `TestVerifyWooshpaySignatureMatchesWooshpayExample` | 同上 | WooshPay “Signature Check” 文档的示例（公开的示例密钥，不是本站密钥）能通过验签 |
 | `TestWooshpaySignatureHeader` | 同上 | 先读 `Wooshpay-Signature`，没有时读 `Signature` |
 | `TestWooshpayUnitAmountFen` | 同上 | 73 元 → 7300 分；不足 1 分的部分四舍五入；舍入后为 0 拒绝；超过 99,999,999 分（8 位）拒绝 |
-| `TestRequestWooshpayPayCreatesOrderBeforeSession` | 同上 | 建会话时 pending 订单已存在，Idempotency-Key 是订单号；建会话失败或 `pay_link` 不是 `https://*.wooshpay.com` 时订单置 `failed`；返回地址由 `ServerAddress` 拼成，`ServerAddress` 不合格（非绝对地址、localhost、live 密钥配 http）时拒绝且不建订单；8 位金额上限只约束实扣 |
+| `TestRequestWooshpayPayCreatesOrderBeforeSession` | 同上 | 建会话时 pending 订单已存在，Idempotency-Key 是订单号；建会话失败或 `pay_link` 不是 `https://*.wooshpay.com` 时订单置 `failed`；返回地址由 `ServerAddress` 拼成，`ServerAddress` 不合格（非绝对地址、localhost、live 密钥配 http、带用户信息 / 查询串 / fragment）时拒绝且不建订单；带路径前缀的 `ServerAddress` 拼出的返回地址保留前缀；8 位金额上限只约束实扣 |
 | `TestRequestWooshpayPayRefusesTestOrderBeforeAddressDiagnosis` | 同上 | 测试密钥下非管理员先得到测试模式提示，拿不到服务器地址提示，也不记地址 Error；管理员得到地址提示 |
 | `TestWooshpayTestPaymentCreditsOnlyAdministratorOrders` | 同上 | 测试模式付款只给管理员的订单入账：管理员凭 PaymentIntent 补单时，非管理员订单返回可翻译的拒绝提示、不入账，管理员订单照常补单；Webhook 对非管理员订单返回 200 不入账，英文和 zh-CN 日志都带 `alert=wooshpay_test_payment_refused`，不带 `alert=wooshpay_paid_not_credited` |
 | `TestWooshpayCheckoutFailureLogsAlertMarker` | 同上 | 建收银台失败、返回地址无法生成的 Error 在英文和 `zh-CN` 日志里都带 `alert=wooshpay_checkout_failed` |
@@ -599,17 +604,17 @@ selfRoute.POST("/wooshpay/amount", controller.RequestWooshpayAmount)
 | `TestWooshpayTestModeIsAdminOnly` | 同上 | 测试密钥下非管理员 `/amount`、`/pay` 被拒、充值信息里不显示 WooshPay（包括 `PayMethods` 里配置的项）；管理员可以下单；`GetOptions` 只返回派生的 `WooshpayTestMode`，不回显密钥和库里的同名行；`WooshpayTestMode` 不能被任何保存接口写入 |
 | `TestWooshpayTopUpInfoPricesForTheUser` | 同上 | `wooshpay_unit_price` = 单价 × 用户充值分组倍率；追加 WooshPay 不写入全局 `PayMethods` |
 | `TestWooshpayTopUpInfoHidesUnavailableWooshpay` | 同上 | 不可用时删掉 `PayMethods` 里的 wooshpay 项、`/amount` 拒绝；已配置时不重复追加；读分组失败只隐藏 WooshPay |
-| `TestWooshpayTokensDisplayOrderCreditsRequestedTokens` | 同上 | Tokens 展示模式下按购买数量限额、计价，不是 `QuotaPerUnit` 整数倍时 `/amount`、`/pay` 拒绝；分组倍率只放大价格，入账额度等于输入的 token 数 |
+| `TestWooshpayTokensDisplayOrderCreditsRequestedTokens` | 同上 | Tokens 展示模式下按购买数量限额、计价，不是 `QuotaPerUnit` 整数倍时 `/amount`、`/pay` 拒绝；分组倍率只放大价格，入账额度等于输入的 token 数；订单的 `Amount`、`Money`、收银台描述与 metadata 里的标价、扣款来自同一次换算；下单后切换展示模式不改变入账 |
 | `TestWooshpayFulfillRejectsMismatchedIntent` | 同上（用 httptest 模拟 WooshPay API） | 状态不是 succeeded、订单号不一致、金额不一致、币种不是 CNY、livemode 不一致、非本站 PaymentIntent、订单用户已删除，以及 metadata 与实收一致但不等于订单 `Money` 时，都**不入账** |
 | `TestWooshpayFulfillIsIdempotent` | 同上 | 同一事件投递两次只入账一次；WooshPay 断开连接不中断入账；`payment_intent.canceled`/`payment_failed` 不关单；会话过期后到达的成功付款仍入账一次 |
 | `TestWooshpayFulfillFallsBackForMissingFields` | 同上 | succeeded 但缺 `amount_received` 按 `amount` 入账；缺 `livemode` 按密钥模式 |
 | `TestWooshpayWebhookRetriesTransientDatabaseError` | 同上 | 入账时数据库临时故障返回 500，重投后只入账一次 |
 | `TestWooshpayRequestsUseOneSettingsSnapshot` | 同上 | 下单和回查过程中改设置，不会混用新旧单价、密钥和模式 |
 | `TestWooshpayRejectedWebhookLogsAlertMarker` | 同上 | `webhook_disabled` 和验签失败的 Warn 在英文和 `zh-CN` 日志里都带 `alert=wooshpay_webhook_rejected`；路径只记 `URL.Path`，最多 256 字节，不含查询串 |
-| `TestWooshpayOptionsRejectInvalidValues` | 同上 | 各配置项的取值校验；密钥与 API Base 交叉校验；整组保存被拒时一项不写；打开 WooshPay 时 `ServerAddress` 的三条规则；WooshPay 打开时单独保存不合格的 `ServerAddress` 照常成功并给出 `invalid_server_address`，此时保存 WooshPay 项被拒（含同时带 Passkey 域名项的整组保存）；切换测试 / 生产环境不带新 Webhook Secret（留空、不带或填回原值）被拒且一项不写，带上新 secret 成功，同环境轮换密钥不要求换 secret；库里密钥为空但残留 secret 时单独保存新密钥被拒、同时带新 secret 成功；单独清空密钥被拒，先清空 secret 再清空密钥成功；未保存的项以数据库为准（内存是旧环境、库里是另一环境时只保存另一半被拒）；API Base 带裸 `#` / `?` 被拒；审计日志不记值；库里密钥与 API Base 错配时仍可关闭 WooshPay |
+| `TestWooshpayOptionsRejectInvalidValues` | 同上 | 各配置项的取值校验；密钥与 API Base 交叉校验；整组保存被拒时一项不写；打开 WooshPay 时 `ServerAddress` 的四条规则；WooshPay 打开时单独保存不合格的 `ServerAddress` 照常成功并给出 `invalid_server_address`，此时保存 WooshPay 项被拒（含同时带 Passkey 域名项的整组保存）；切换测试 / 生产环境不带新 Webhook Secret（留空、不带或填回原值）被拒且一项不写，带上新 secret 成功，同环境轮换密钥不要求换 secret；库里密钥为空但残留 secret 时单独保存新密钥被拒、同时带新 secret 成功；单独清空密钥被拒，先清空 secret 再清空密钥成功；未保存的项以数据库为准（内存是旧环境、库里是另一环境时只保存另一半被拒）；API Base 带裸 `#` / `?` 被拒；审计日志不记值；库里密钥与 API Base 错配时仍可关闭 WooshPay |
 | `TestAdminCompleteWooshpayOrderRequiresPaymentProof` | 同上 | `pending`/`expired`/`failed` 订单都只能凭回查成功的 PaymentIntent 补单，只入账一次，对已完成订单再次补单返回可翻译的提示（不报成功）并记 Warn；不带 PaymentIntent 和各种不符返回对应的可翻译提示；充值日志记为管理员补单 |
 | `TestWooshpayGroupRatioScalesPriceNotCredit` | `controller/topup_quota_limit_test.go` | 分组倍率只放大应付金额，入账 = 购买数量 × QPU |
-| `TestWooshpayWebhookEnabledRequiresTopUpAndWebhookConfig` | `controller/payment_webhook_availability_test.go` | 必须同时满足合规确认、配置完整，且密钥模式与 API Base 对应；关掉开关仍收款；新充值还要求 `ServerAddress` 满足 §4.1 的三条规则（含 IPv6 zone 和 `localhost.localdomain`） |
+| `TestWooshpayWebhookEnabledRequiresTopUpAndWebhookConfig` | `controller/payment_webhook_availability_test.go` | 必须同时满足合规确认、配置完整，且密钥模式与 API Base 对应；关掉开关仍收款；新充值还要求 `ServerAddress` 满足 §4.1 的四条规则（含 IPv6 zone、`localhost.localdomain`、带用户信息 / 查询串 / fragment；带路径前缀的地址可用） |
 | `TestWooshpayUnavailableReasonNamesTheUnmetRequirement` | 同上 | 开关打开时 `WooshpayUnavailableReason` 给出各条件对应的机器码，可用或关闭时为空；该项只读 |
 | `TestRechargeWooshpay_RejectsMismatchedPaymentMethod` | `model/payment_method_guard_test.go` | 其他渠道的订单不能走 wooshpay 入账 |
 | `TestRechargeWooshpay_CompletesClosedOrdersOnce` | 同上 | pending / expired / failed 订单回查成功后都入账一次，入账额精确等于 `Amount × QuotaPerUnit`，已 success 不重复入账；实收不等于 `Money` 时不入账；测试模式付款不给非管理员订单入账（含 `byAdmin=true`） |
@@ -672,7 +677,7 @@ TEST_MANAGE_USER_DIALECT=postgres TEST_POSTGRES_DSN='postgres://postgres:rebate@
    ```
    必需事件是 `payment_intent.succeeded`（入账）和 `checkout.session.expired`（关单）；`payment_intent.canceled`、`payment_intent.payment_failed` 可选，只记日志，与后台 WooshPay 页的提示一致。返回的 `secret`（`whsec_...`）就是 Webhook Secret。
    后台 WooshPay 页要填两个密钥：第 1 步的 Secret Key，以及这里的 Webhook Secret（整串填写）。
-3. 在系统设置里把服务器地址（`ServerAddress`）设为站点对外的绝对 `https://` 地址（如 `https://<你的域名>`）。收银台的 `success_url` / `cancel_url` 由它拼成。它不是绝对 `http(s)` 地址、主机是本机（§4.1 表里的各种写法）、或用 `sk_live_` 密钥却不是 `https://` 时，WooshPay 无法打开，充值按钮也不显示；WooshPay 打开后再把它改成这样的地址，保存不会被拒，但新充值会停止，后台显示 `invalid_server_address` 警告（§4.1）。
+3. 在系统设置里把服务器地址（`ServerAddress`）设为站点对外的绝对 `https://` 地址（如 `https://<你的域名>`）。收银台的 `success_url` / `cancel_url` 由它拼成。它不是绝对 `http(s)` 地址、主机是本机（§4.1 表里的各种写法）、用 `sk_live_` 密钥却不是 `https://`、或带用户信息 / 查询串 / fragment 时，WooshPay 无法打开，充值按钮也不显示；WooshPay 打开后再把它改成这样的地址，保存不会被拒，但新充值会停止，后台显示 `invalid_server_address` 警告（§4.1）。
    - 本地开发也一样：需要一个公网可访问的 `https://` 隧道域名（如 cloudflared、ngrok）作为 `ServerAddress`，WooshPay 的 Webhook 也注册到这个域名。
    - 修改 `ServerAddress` 同时会更新 Passkey 的默认 origins / RP ID（保存走 `UpdatePasskeyDomainOptions`），已注册的 Passkey 可能需要按提示确认域名移除；在生产站点上改这个值前先确认影响。
 4. 确认 WooshPay 账号已开通 CNY 收款（报价单 / 入网结果）。后台填写 API Base、人民币单价、最低充值，打开 WooshPay 开关并保存（各项一次保存）。
