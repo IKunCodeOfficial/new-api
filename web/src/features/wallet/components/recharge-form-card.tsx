@@ -43,7 +43,7 @@ import {
   formatCurrency,
   getDiscountLabel,
   getPaymentIcon,
-  getMinTopupAmount,
+  getLowestPayMethodMinTopup,
   getPaymentMethodMinTopup,
   calculatePresetPricing,
   type GatewayPresetPricing,
@@ -157,13 +157,7 @@ export function RechargeFormCard({
     Array.isArray(waffoPayMethods) && waffoPayMethods.length > 0
   // The field accepts the smallest amount some pay method takes; each method
   // button is disabled below its own minimum.
-  const payMethodMinTopups = (topupInfo?.pay_methods ?? []).map((method) =>
-    getPaymentMethodMinTopup(method, topupInfo)
-  )
-  const inputMinTopup =
-    payMethodMinTopups.length > 0
-      ? Math.min(...payMethodMinTopups)
-      : getMinTopupAmount(topupInfo)
+  const inputMinTopup = getLowestPayMethodMinTopup(topupInfo)
   const redemptionEnabled = topupInfo?.enable_redemption !== false
 
   if (loading) {

@@ -44,7 +44,7 @@ import {
 } from './hooks'
 import {
   getDefaultPaymentType,
-  getMinTopupAmount,
+  getLowestPayMethodMinTopup,
   getPaymentMethodMinTopup,
   getWooshpayPresetPricing,
   dispatchSelectedPayment,
@@ -149,10 +149,12 @@ export function Wallet(props: WalletProps) {
   useEffect(() => {
     if (topupInfo && !topupAmountInitializedRef.current) {
       topupAmountInitializedRef.current = true
-      const minTopup = getMinTopupAmount(topupInfo)
+      // Start where the amount field's minimum is
+      const minTopup = getLowestPayMethodMinTopup(topupInfo)
       setTopupAmount(minTopup)
 
-      // Calculate initial payment amount with default payment type
+      // Calculate initial payment amount with default payment type, which
+      // accepts that amount
       const defaultPaymentType = getDefaultPaymentType(topupInfo)
       calculatePaymentAmount(minTopup, defaultPaymentType, { tokensPerUnit })
     }

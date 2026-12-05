@@ -24,6 +24,7 @@ import {
   dispatchSelectedPayment,
   getDefaultPaymentType,
   getMinTopupAmount,
+  getLowestPayMethodMinTopup,
   getPaymentMethodMinTopup,
   getWooshpayAmountError,
   getWooshpayPresetPricing,
@@ -171,6 +172,83 @@ describe('pay method minimum top-up', () => {
       getPaymentMethodMinTopup({ ...wooshpay, min_topup: 20 }, topupInfo)
     ).toBe(20)
   })
+
+  test('the lowest pay method minimum is the WooshPay 1, not the Stripe 100', () => {
+    expect(getLowestPayMethodMinTopup(topupInfo)).toBe(1)
+  })
+
+  test('with only epay methods the lowest pay method minimum is the common one', () => {
+    expect(
+      getLowestPayMethodMinTopup({
+        ...topupInfo,
+        enable_online_topup: true,
+        enable_stripe_topup: false,
+        min_topup: 5,
+        pay_methods: [
+          { name: 'Alipay', type: 'alipay' },
+          { name: 'WeChat', type: 'wxpay' },
+        ],
+      })
+    ).toBe(5)
+  })
+
+  test('without pay methods the lowest pay method minimum is the common one', () => {
+    expect(
+      getLowestPayMethodMinTopup({
+        ...topupInfo,
+        enable_stripe_topup: false,
+        enable_waffo_topup: true,
+        waffo_min_topup: 2,
+        pay_methods: [],
+      })
+    ).toBe(2)
+  })
+
+  test('before a choice, the amount is quoted for the first method that accepts the lowest minimum', () => {
+    expect(getDefaultPaymentType(topupInfo)).toBe(PAYMENT_TYPES.WOOSHPAY)
+  })
+
+  test('before a choice, the first method is quoted when every method has the same minimum', () => {
+    expect(
+      getDefaultPaymentType({
+        ...topupInfo,
+        stripe_min_topup: 1,
+        pay_methods: [
+          { name: 'Stripe', type: PAYMENT_TYPES.STRIPE, min_topup: 1 },
+          { name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY, min_topup: 1 },
+        ],
+      })
+    ).toBe(PAYMENT_TYPES.STRIPE)
+  })
+
+  test('a single epay method with its own minimum of 50 above the common 1 sets the lowest minimum and the default type', () => {
+    const epayInfo: TopupInfo = {
+      ...topupInfo,
+      enable_online_topup: true,
+      enable_stripe_topup: false,
+      enable_wooshpay_topup: false,
+      min_topup: 1,
+      pay_methods: [{ name: 'Alipay', type: 'alipay', min_topup: 50 }],
+    }
+    expect(getLowestPayMethodMinTopup(epayInfo)).toBe(50)
+    expect(getDefaultPaymentType(epayInfo)).toBe('alipay')
+  })
+
+  test('when the first epay method raises its own minimum to 10, the second one at the common 1 sets the lowest minimum and the default type', () => {
+    const epayInfo: TopupInfo = {
+      ...topupInfo,
+      enable_online_topup: true,
+      enable_stripe_topup: false,
+      enable_wooshpay_topup: false,
+      min_topup: 1,
+      pay_methods: [
+        { name: 'Alipay', type: 'alipay', min_topup: 10 },
+        { name: 'WeChat', type: 'wxpay' },
+      ],
+    }
+    expect(getLowestPayMethodMinTopup(epayInfo)).toBe(1)
+    expect(getDefaultPaymentType(epayInfo)).toBe('wxpay')
+  })
 })
 
 describe('payment dispatch', () => {
@@ -245,9 +323,10 @@ describe('WooshPay preset pricing', () => {
     )
   })
 
-  test('uses WooshPay pricing before any selection when WooshPay is the first pay method', () => {
-    // The amount field is quoted for the default type, the first pay method,
-    // so the cards must be priced for the same gateway.
+  test('uses WooshPay pricing before any selection when WooshPay is the default payment type', () => {
+    // The amount field is quoted for the default payment type
+    // (getDefaultPaymentType), so the cards must be priced for the same
+    // gateway.
     expect(
       getWooshpayPresetPricing(topupInfo, getDefaultPaymentType(topupInfo))
     ).toEqual({ pricePerAmount: 16 })

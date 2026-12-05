@@ -162,16 +162,24 @@ export async function dispatchSelectedPayment(
 }
 
 /**
- * Get default payment type from topup info
+ * Payment type the amount field is quoted for before a method is chosen.
+ *
+ * It is the first pay method that accepts the lowest pay method minimum
+ * (getLowestPayMethodMinTopup), where the amount field starts: a method with
+ * a higher minimum would refuse that amount. When every pay method has the
+ * same minimum this is the first one.
  */
 export function getDefaultPaymentType(topupInfo: TopupInfo | null): string {
   if (!topupInfo) {
     return DEFAULT_PAYMENT_TYPE
   }
 
-  // Return first available payment method or default
   if (topupInfo.pay_methods?.length > 0) {
-    return topupInfo.pay_methods[0].type
+    const lowestMinTopup = getLowestPayMethodMinTopup(topupInfo)
+    const accepting = topupInfo.pay_methods.find(
+      (method) => getPaymentMethodMinTopup(method, topupInfo) <= lowestMinTopup
+    )
+    return (accepting ?? topupInfo.pay_methods[0]).type
   }
 
   if (topupInfo.enable_stripe_topup) {
@@ -256,6 +264,24 @@ export function getPaymentMethodMinTopup(
 }
 
 /**
+ * Smallest amount some pay method accepts: the lowest
+ * getPaymentMethodMinTopup of the pay methods, or the common minimum
+ * (getMinTopupAmount) without any. The amount field starts at it and
+ * states it as its minimum.
+ */
+export function getLowestPayMethodMinTopup(
+  topupInfo: TopupInfo | null
+): number {
+  const payMethods = topupInfo?.pay_methods ?? []
+  if (payMethods.length === 0) {
+    return getMinTopupAmount(topupInfo)
+  }
+  return Math.min(
+    ...payMethods.map((method) => getPaymentMethodMinTopup(method, topupInfo))
+  )
+}
+
+/**
  * CNY price of the preset amount cards for a gateway that charges in CNY
  * (WooshPay). pricePerAmount is the price of one unit of the entered amount
  * (one token with the Tokens display).
@@ -268,8 +294,8 @@ export interface GatewayPresetPricing {
  * WooshPay charges its unit price, scaled by the user's top-up group ratio,
  * in CNY; the top-up info states it for the current user. The
  * preset cards use that price whenever WooshPay is the payment type the
- * amount field is quoted for: the selected method, or the default one (the
- * first pay method) before any is selected.
+ * amount field is quoted for: the selected method, or the default payment
+ * type (getDefaultPaymentType) before any is selected.
  */
 export function getWooshpayPresetPricing(
   topupInfo: TopupInfo | null,

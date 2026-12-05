@@ -315,6 +315,8 @@ describe('wallet page: choosing a payment method', () => {
     },
   }
 
+  // Top-up info the page loads; a test may replace it before rendering.
+  let servedTopupInfo: TopupInfo = topupInfo
   // Quote replies the test holds back, by URL; other quotes succeed at once.
   let heldQuotes: Record<string, Promise<unknown>[]> = {}
 
@@ -333,11 +335,12 @@ describe('wallet page: choosing a payment method', () => {
   }
 
   beforeEach(() => {
+    servedTopupInfo = topupInfo
     heldQuotes = {}
     vi.spyOn(toast, 'error').mockReturnValue('shown')
     vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
       if (url === '/api/user/topup/info') {
-        return { data: { success: true, data: topupInfo } }
+        return { data: { success: true, data: servedTopupInfo } }
       }
       if (url === '/api/user/self') {
         return {
@@ -362,7 +365,7 @@ describe('wallet page: choosing a payment method', () => {
     })
   })
 
-  async function renderWallet() {
+  function renderWalletPage() {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
@@ -373,6 +376,63 @@ describe('wallet page: choosing a payment method', () => {
         </I18nextProvider>
       </QueryClientProvider>
     )
+  }
+
+  // The first quote the page asks for once the top-up info is loaded.
+  async function firstQuoteRequest() {
+    await waitFor(() => expect(api.post).toHaveBeenCalled())
+    const [url, request] = vi.mocked(api.post).mock.calls[0]
+    return { url, request }
+  }
+
+  it('with Stripe at 100 and WooshPay at 1, the page starts at the stated minimum of 1 and quotes it with WooshPay', async () => {
+    servedTopupInfo = {
+      enable_online_topup: false,
+      enable_stripe_topup: true,
+      stripe_min_topup: 100,
+      enable_wooshpay_topup: true,
+      wooshpay_min_topup: 1,
+      wooshpay_unit_price: 7.3,
+      pay_methods: [
+        { name: 'Stripe', type: PAYMENT_TYPES.STRIPE },
+        { name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY },
+      ],
+      min_topup: 1,
+      amount_options: [],
+      discount: {},
+    }
+    renderWalletPage()
+
+    const amountField = await screen.findByPlaceholderText('Minimum 1')
+    await waitFor(() => expect(amountField).toHaveValue(1))
+    expect(await firstQuoteRequest()).toEqual({
+      url: quoteUrls.wooshpay,
+      request: { amount: 1 },
+    })
+  })
+
+  it('with Stripe as the only gateway, the page starts at the Stripe minimum and quotes it with Stripe', async () => {
+    servedTopupInfo = {
+      enable_online_topup: false,
+      enable_stripe_topup: true,
+      stripe_min_topup: 100,
+      pay_methods: [{ name: 'Stripe', type: PAYMENT_TYPES.STRIPE }],
+      min_topup: 1,
+      amount_options: [],
+      discount: {},
+    }
+    renderWalletPage()
+
+    const amountField = await screen.findByPlaceholderText('Minimum 100')
+    await waitFor(() => expect(amountField).toHaveValue(100))
+    expect(await firstQuoteRequest()).toEqual({
+      url: '/api/user/stripe/amount',
+      request: { amount: 100 },
+    })
+  })
+
+  async function renderWallet() {
+    renderWalletPage()
     const wooshpay = await screen.findByRole('button', { name: 'WooshPay' })
     await waitFor(() => expect(wooshpay).toBeEnabled())
     return {
