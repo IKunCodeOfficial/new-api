@@ -333,7 +333,11 @@ export function Wallet(props: WalletProps) {
                   paymentAmount={paymentAmount}
                   calculating={calculating}
                   onPaymentMethodSelect={handlePaymentMethodSelect}
-                  paymentLoading={paymentLoading}
+                  // A same-page redirect keeps processing true after the
+                  // dialog closes; keep the method buttons disabled meanwhile.
+                  paymentLoading={
+                    paymentLoading ?? (processing ? 'processing' : null)
+                  }
                   redemptionCode={redemptionCode}
                   onRedemptionCodeChange={setRedemptionCode}
                   onRedeem={handleRedeem}

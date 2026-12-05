@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
@@ -36,6 +36,7 @@ import {
 } from '../api'
 import {
   getWooshpayAmountError,
+  isSafeHttpCheckoutUrl,
   isStripePayment,
   isWaffoPayment,
   isWaffoPancakePayment,
@@ -64,6 +65,12 @@ export interface PaymentAmountCalculators {
 }
 
 const EMPTY_QUOTE: PaymentQuote = { amount: 0 }
+
+/**
+ * How long processing stays set after a same-page redirect starts. If the
+ * page is still here by then, the navigation was cancelled or failed.
+ */
+export const REDIRECT_PROCESSING_TIMEOUT_MS = 15_000
 
 const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
   regular: calculateAmount,
@@ -120,15 +127,49 @@ export function usePayment() {
   const [quote, setQuote] = useState<PaymentQuote>(EMPTY_QUOTE)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearRedirectTimer = useCallback(() => {
+    if (redirectTimerRef.current !== null) {
+      clearTimeout(redirectTimerRef.current)
+      redirectTimerRef.current = null
+    }
+  }, [])
+
+  // Clear the redirect fallback timer on unmount.
+  useEffect(() => clearRedirectTimer, [clearRedirectTimer])
+
+  // Pressing Back on the checkout page can restore this page from the
+  // back/forward cache with processing still true; release it then.
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        clearRedirectTimer()
+        setProcessing(false)
+      }
+    }
+    window.addEventListener('pageshow', handlePageShow)
+    return () => window.removeEventListener('pageshow', handlePageShow)
+  }, [clearRedirectTimer])
+
+  // Every call takes a number; only the latest call may write quote and
+  // calculating, so a slower earlier request cannot overwrite a newer answer.
+  const latestQuoteRequestRef = useRef(0)
 
   // Calculate payment amount. Resolves to null when the amount cannot be
-  // paid with paymentType; the shown amount then falls back to 0.
+  // paid with paymentType; the shown amount then falls back to 0. The
+  // resolved value is always this call's own answer, whichever call is
+  // latest.
   const calculatePaymentAmount = useCallback(
     async (
       topupAmount: number,
       paymentType: string,
       options: CalculatePaymentAmountOptions = {}
     ): Promise<PaymentQuote | null> => {
+      latestQuoteRequestRef.current += 1
+      const requestId = latestQuoteRequestRef.current
+      const isLatest = () => requestId === latestQuoteRequestRef.current
+
       if (isWooshpayPayment(paymentType)) {
         // The server gives the same answers; checking first spares the
         // request and explains the refusal right away.
@@ -137,7 +178,10 @@ export function usePayment() {
           options.tokensPerUnit
         )
         if (amountError) {
+          // Taking the number above already invalidated any request in
+          // flight, whose finally block will no longer reset calculating.
           setQuote(EMPTY_QUOTE)
+          setCalculating(false)
           if (options.notifyFailure) {
             toast.error(i18next.t(amountError.key, amountError.params))
           }
@@ -147,10 +191,14 @@ export function usePayment() {
       try {
         setCalculating(true)
         const calculated = await requestPaymentAmount(topupAmount, paymentType)
-        setQuote(calculated)
+        if (isLatest()) {
+          setQuote(calculated)
+        }
         return calculated
       } catch (error) {
-        setQuote(EMPTY_QUOTE)
+        if (isLatest()) {
+          setQuote(EMPTY_QUOTE)
+        }
         if (options.notifyFailure) {
           handleServerError(
             error,
@@ -159,7 +207,9 @@ export function usePayment() {
         }
         return null
       } finally {
-        setCalculating(false)
+        if (isLatest()) {
+          setCalculating(false)
+        }
       }
     },
     []
@@ -168,6 +218,9 @@ export function usePayment() {
   // Process payment
   const processPayment = useCallback(
     async (topupAmount: number, paymentType: string) => {
+      // Set once the browser is told to leave the page: processing then
+      // stays true so the payment cannot be submitted again before unload.
+      let leavingPage = false
       try {
         setProcessing(true)
 
@@ -203,11 +256,25 @@ export function usePayment() {
         // redirects in the same tab like Waffo Pancake: the user gesture is
         // lost across the await, so a new window would be popup-blocked.
         if (isPayLinkGateway && response.data?.pay_link) {
-          toast.success(i18next.t('Redirecting to payment page...'))
+          const payLink = response.data.pay_link as string
           if (isWooshpay) {
-            window.location.href = response.data.pay_link as string
+            if (!isSafeHttpCheckoutUrl(payLink)) {
+              toast.error(i18next.t('Invalid payment redirect URL'))
+              return false
+            }
+            toast.success(i18next.t('Redirecting to payment page...'))
+            leavingPage = true
+            window.location.href = payLink
+            // Fallback for a navigation that never happens (cancelled,
+            // blocked or failed): release processing if still here.
+            clearRedirectTimer()
+            redirectTimerRef.current = setTimeout(() => {
+              redirectTimerRef.current = null
+              setProcessing(false)
+            }, REDIRECT_PROCESSING_TIMEOUT_MS)
           } else {
-            window.open(response.data.pay_link as string, '_blank')
+            toast.success(i18next.t('Redirecting to payment page...'))
+            window.open(payLink, '_blank')
           }
           return true
         }
@@ -227,10 +294,12 @@ export function usePayment() {
         handleServerError(error, i18next.t('Payment request failed'))
         return false
       } finally {
-        setProcessing(false)
+        if (!leavingPage) {
+          setProcessing(false)
+        }
       }
     },
-    []
+    [clearRedirectTimer]
   )
 
   return {
