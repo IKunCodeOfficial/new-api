@@ -116,6 +116,16 @@ export async function requestPaymentAmount(
   return { amount: Number.parseFloat(response.data) }
 }
 
+/**
+ * Outcome of one calculatePaymentAmount call. A call is superseded once a
+ * later call starts: its answer is not the one shown, so the caller must not
+ * act on it (for example open the confirm dialog).
+ */
+export type PaymentQuoteResult =
+  | { status: 'quoted'; quote: PaymentQuote }
+  | { status: 'failed' }
+  | { status: 'superseded' }
+
 export interface CalculatePaymentAmountOptions {
   /** Units of the Tokens display, which WooshPay amounts must be multiples of */
   tokensPerUnit?: number
@@ -156,16 +166,16 @@ export function usePayment() {
   // calculating, so a slower earlier request cannot overwrite a newer answer.
   const latestQuoteRequestRef = useRef(0)
 
-  // Calculate payment amount. Resolves to null when the amount cannot be
-  // paid with paymentType; the shown amount then falls back to 0. The
-  // resolved value is always this call's own answer, whichever call is
-  // latest.
+  // Calculate payment amount. Resolves to failed when the amount cannot be
+  // paid with paymentType; the shown amount then falls back to 0. A call
+  // that a later call has replaced by the time it ends resolves to
+  // superseded, whatever its own answer was.
   const calculatePaymentAmount = useCallback(
     async (
       topupAmount: number,
       paymentType: string,
       options: CalculatePaymentAmountOptions = {}
-    ): Promise<PaymentQuote | null> => {
+    ): Promise<PaymentQuoteResult> => {
       latestQuoteRequestRef.current += 1
       const requestId = latestQuoteRequestRef.current
       const isLatest = () => requestId === latestQuoteRequestRef.current
@@ -185,27 +195,29 @@ export function usePayment() {
           if (options.notifyFailure) {
             toast.error(i18next.t(amountError.key, amountError.params))
           }
-          return null
+          return { status: 'failed' }
         }
       }
       try {
         setCalculating(true)
         const calculated = await requestPaymentAmount(topupAmount, paymentType)
-        if (isLatest()) {
-          setQuote(calculated)
+        if (!isLatest()) {
+          return { status: 'superseded' }
         }
-        return calculated
+        setQuote(calculated)
+        return { status: 'quoted', quote: calculated }
       } catch (error) {
-        if (isLatest()) {
-          setQuote(EMPTY_QUOTE)
+        if (!isLatest()) {
+          return { status: 'superseded' }
         }
+        setQuote(EMPTY_QUOTE)
         if (options.notifyFailure) {
           handleServerError(
             error,
             i18next.t('Failed to calculate the payment amount')
           )
         }
-        return null
+        return { status: 'failed' }
       } finally {
         if (isLatest()) {
           setCalculating(false)
@@ -262,9 +274,11 @@ export function usePayment() {
               toast.error(i18next.t('Invalid payment redirect URL'))
               return false
             }
-            toast.success(i18next.t('Redirecting to payment page...'))
-            leavingPage = true
+            // Marked only once the assignment has not thrown: a navigation
+            // refused on the spot must release processing in finally.
             window.location.href = payLink
+            leavingPage = true
+            toast.success(i18next.t('Redirecting to payment page...'))
             // Fallback for a navigation that never happens (cancelled,
             // blocked or failed): release processing if still here.
             clearRedirectTimer()
@@ -305,6 +319,8 @@ export function usePayment() {
   return {
     amount: quote.amount,
     paymentInCny: quote.inCny === true,
+    /** Whether the latest request ended with a quote (the amount is not a fallback 0) */
+    hasQuote: quote !== EMPTY_QUOTE,
     calculating,
     processing,
     calculatePaymentAmount,

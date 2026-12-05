@@ -104,7 +104,7 @@ describe('payment amount failures', () => {
     return renderHook(() => usePayment())
   }
 
-  test('a refused WooshPay quote resolves to null with the server message, never to 0', async () => {
+  test('a refused WooshPay quote resolves to failed with the server message, never to 0', async () => {
     vi.spyOn(api, 'post').mockResolvedValue({
       data: {
         message: 'error',
@@ -123,9 +123,10 @@ describe('payment amount failures', () => {
       )
     })
 
-    expect(quote).toBeNull()
+    expect(quote).toEqual({ status: 'failed' })
     expect(result.current.amount).toBe(0)
     expect(result.current.paymentInCny).toBe(false)
+    expect(result.current.hasQuote).toBe(false)
     expect(error).toHaveBeenCalledWith('Payment amount is too high')
   })
 
@@ -147,7 +148,7 @@ describe('payment amount failures', () => {
         )
       })
 
-      expect(quote).toBeNull()
+      expect(quote).toEqual({ status: 'failed' })
       expect(post).not.toHaveBeenCalled()
       expect(error).toHaveBeenCalledTimes(1)
     }
@@ -167,6 +168,7 @@ describe('payment amount failures', () => {
 
     expect(result.current.amount).toBe(7.3)
     expect(result.current.paymentInCny).toBe(true)
+    expect(result.current.hasQuote).toBe(true)
   })
 })
 
@@ -228,9 +230,12 @@ describe('payment quote request ordering', () => {
     expect(result.current.amount).toBe(7.3)
     expect(result.current.paymentInCny).toBe(true)
     expect(result.current.calculating).toBe(false)
-    // Each call still resolves to its own answer.
-    expect(alipayQuote).toEqual({ amount: 1 })
-    expect(wooshpayQuote).toEqual({ amount: 7.3, inCny: true })
+    // Only the latest call resolves to its answer; the replaced one says so.
+    expect(alipayQuote).toEqual({ status: 'superseded' })
+    expect(wooshpayQuote).toEqual({
+      status: 'quoted',
+      quote: { amount: 7.3, inCny: true },
+    })
   })
 
   test('calculating stays true until the latest request finishes, even if an older one ends first', async () => {
@@ -292,6 +297,99 @@ describe('payment quote request ordering', () => {
 
     expect(result.current.amount).toBe(0)
     expect(result.current.paymentInCny).toBe(false)
+    expect(result.current.calculating).toBe(false)
+  })
+
+  test('a quote that succeeds after another amount was chosen resolves to superseded while the new quote is pending', async () => {
+    // Choosing WooshPay quotes amount 10; a preset of 20 is chosen before
+    // that answer arrives.
+    const chosen = deferred<unknown>()
+    const preset = deferred<unknown>()
+    vi.spyOn(api, 'post')
+      .mockReturnValueOnce(chosen.promise as never)
+      .mockReturnValueOnce(preset.promise as never)
+    const { result } = renderHook(() => usePayment())
+
+    let pending: Promise<unknown>[] = []
+    act(() => {
+      pending = [
+        result.current.calculatePaymentAmount(10, PAYMENT_TYPES.WOOSHPAY, {
+          notifyFailure: true,
+        }),
+        result.current.calculatePaymentAmount(20, PAYMENT_TYPES.WOOSHPAY),
+      ]
+    })
+    let chosenResult: unknown
+    await act(async () => {
+      chosen.resolve(wooshpayReply('73.00'))
+      chosenResult = await pending[0]
+    })
+
+    expect(chosenResult).toEqual({ status: 'superseded' })
+    expect(result.current.calculating).toBe(true)
+    expect(result.current.hasQuote).toBe(false)
+  })
+
+  test('a replaced quote that fails resolves to superseded without an error toast', async () => {
+    const chosen = deferred<unknown>()
+    const preset = deferred<unknown>()
+    vi.spyOn(api, 'post')
+      .mockReturnValueOnce(chosen.promise as never)
+      .mockReturnValueOnce(preset.promise as never)
+    const error = vi.spyOn(toast, 'error').mockReturnValue('shown')
+    const { result } = renderHook(() => usePayment())
+
+    let pending: Promise<unknown>[] = []
+    act(() => {
+      pending = [
+        result.current.calculatePaymentAmount(10, PAYMENT_TYPES.WOOSHPAY, {
+          notifyFailure: true,
+        }),
+        result.current.calculatePaymentAmount(20, PAYMENT_TYPES.WOOSHPAY),
+      ]
+    })
+    let chosenResult: unknown
+    await act(async () => {
+      chosen.resolve({
+        data: { message: 'error', data: 'Payment amount is too high' },
+      })
+      chosenResult = await pending[0]
+    })
+
+    expect(chosenResult).toEqual({ status: 'superseded' })
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  test('the latest quote failing leaves no quote even after an older one succeeded', async () => {
+    const chosen = deferred<unknown>()
+    const preset = deferred<unknown>()
+    vi.spyOn(api, 'post')
+      .mockReturnValueOnce(chosen.promise as never)
+      .mockReturnValueOnce(preset.promise as never)
+    const { result } = renderHook(() => usePayment())
+
+    let pending: Promise<unknown>[] = []
+    act(() => {
+      pending = [
+        result.current.calculatePaymentAmount(10, PAYMENT_TYPES.WOOSHPAY),
+        result.current.calculatePaymentAmount(20, PAYMENT_TYPES.WOOSHPAY),
+      ]
+    })
+    await act(async () => {
+      chosen.resolve(wooshpayReply('73.00'))
+      await pending[0]
+    })
+    let presetResult: unknown
+    await act(async () => {
+      preset.resolve({
+        data: { message: 'error', data: 'Payment amount is too high' },
+      })
+      presetResult = await pending[1]
+    })
+
+    expect(presetResult).toEqual({ status: 'failed' })
+    expect(result.current.hasQuote).toBe(false)
+    expect(result.current.amount).toBe(0)
     expect(result.current.calculating).toBe(false)
   })
 })
@@ -416,6 +514,35 @@ describe('hosted checkout redirect', () => {
       )
     })
     expect(result.current.processing).toBe(false)
+  })
+
+  test('processing is released and the payment fails when assigning the WooshPay redirect throws', async () => {
+    const error = vi.spyOn(toast, 'error').mockReturnValue('shown')
+    const success = vi.spyOn(toast, 'success').mockReturnValue('shown')
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        message: 'success',
+        data: { pay_link: 'https://checkout.wooshpay.com/pay/cs_test' },
+      },
+    })
+    vi.spyOn(window, 'location', 'get').mockReturnValue({
+      set href(_value: string) {
+        throw new Error('Navigation refused')
+      },
+    } as Location)
+    const { result } = renderHook(() => usePayment())
+    let succeeded = true
+    await act(async () => {
+      succeeded = await result.current.processPayment(
+        10,
+        PAYMENT_TYPES.WOOSHPAY
+      )
+    })
+
+    expect(succeeded).toBe(false)
+    expect(result.current.processing).toBe(false)
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(success).not.toHaveBeenCalled()
   })
 
   test('processing is released when WooshPay refuses the pay_link', async () => {

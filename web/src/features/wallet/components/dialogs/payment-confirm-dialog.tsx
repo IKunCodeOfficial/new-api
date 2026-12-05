@@ -45,6 +45,8 @@ interface PaymentConfirmDialogProps {
   paymentAmount: number
   paymentMethod: PaymentMethod | undefined
   calculating: boolean
+  /** No valid quote for the chosen method: the amount shown is not a price to confirm. */
+  quoteUnavailable?: boolean
   processing: boolean
   discountRate?: number
   usdExchangeRate?: number
@@ -60,6 +62,7 @@ export function PaymentConfirmDialog({
   paymentAmount,
   paymentMethod,
   calculating,
+  quoteUnavailable,
   processing,
   discountRate = DEFAULT_DISCOUNT_RATE,
   usdExchangeRate = 1,
@@ -72,6 +75,8 @@ export function PaymentConfirmDialog({
   const hasDiscount = discountRate > 0 && discountRate < 1 && paymentAmount > 0
   const originalAmount = hasDiscount ? paymentAmount / discountRate : 0
   const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0
+  // Confirming pays the current amount, so its price must be known first.
+  const confirmDisabled = processing || calculating || quoteUnavailable
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -152,7 +157,7 @@ export function PaymentConfirmDialog({
           <AlertDialogCancel disabled={processing}>
             {t('Cancel')}
           </AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm} disabled={processing}>
+          <AlertDialogAction onClick={onConfirm} disabled={confirmDisabled}>
             {processing && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
             {t('Confirm Payment')}
           </AlertDialogAction>

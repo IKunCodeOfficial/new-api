@@ -44,6 +44,7 @@ import {
   getDiscountLabel,
   getPaymentIcon,
   getMinTopupAmount,
+  getPaymentMethodMinTopup,
   calculatePresetPricing,
   type GatewayPresetPricing,
 } from '../lib'
@@ -154,7 +155,15 @@ export function RechargeFormCard({
     Array.isArray(topupInfo?.pay_methods) && topupInfo.pay_methods.length > 0
   const hasWaffoPaymentMethods =
     Array.isArray(waffoPayMethods) && waffoPayMethods.length > 0
-  const minTopup = getMinTopupAmount(topupInfo)
+  // The field accepts the smallest amount some pay method takes; each method
+  // button is disabled below its own minimum.
+  const payMethodMinTopups = (topupInfo?.pay_methods ?? []).map((method) =>
+    getPaymentMethodMinTopup(method, topupInfo)
+  )
+  const inputMinTopup =
+    payMethodMinTopups.length > 0
+      ? Math.min(...payMethodMinTopups)
+      : getMinTopupAmount(topupInfo)
   const redemptionEnabled = topupInfo?.enable_redemption !== false
 
   if (loading) {
@@ -318,8 +327,10 @@ export function RechargeFormCard({
                     type='number'
                     value={localAmount}
                     onChange={(e) => handleAmountChange(e.target.value)}
-                    min={minTopup}
-                    placeholder={t('Minimum {{amount}}', { amount: minTopup })}
+                    min={inputMinTopup}
+                    placeholder={t('Minimum {{amount}}', {
+                      amount: inputMinTopup,
+                    })}
                     className='h-9 text-base sm:h-10 sm:text-lg'
                   />
                   <div className='bg-muted/30 flex min-h-9 items-center justify-between gap-2 rounded-md border px-3 lg:min-w-52'>
@@ -344,9 +355,9 @@ export function RechargeFormCard({
                 {hasStandardPaymentMethods ? (
                   <div className='grid grid-cols-2 gap-1.5 sm:gap-3 lg:grid-cols-3'>
                     {topupInfo?.pay_methods?.map((method) => {
-                      const minTopup = Math.max(
-                        method.min_topup || 0,
-                        getMinTopupAmount(topupInfo)
+                      const minTopup = getPaymentMethodMinTopup(
+                        method,
+                        topupInfo
                       )
                       const disabled = minTopup > topupAmount
                       const disabledReason = disabled

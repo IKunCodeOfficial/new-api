@@ -227,6 +227,35 @@ export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
 }
 
 /**
+ * Smallest amount a pay method accepts. The server checks Stripe, WooshPay
+ * and Waffo Pancake orders against the minimum of that gateway, which the
+ * top-up info states, so the minimum of another enabled gateway does not
+ * apply to them. Epay methods are checked against the common minimum
+ * (getMinTopupAmount). A min_topup set on the method itself only raises
+ * either. Waffo never comes here: the top-up info parser drops its pay_methods
+ * entry (use-topup-info), and Waffo pays through its own method buttons,
+ * checked against waffo_min_topup.
+ */
+export function getPaymentMethodMinTopup(
+  method: PaymentMethod,
+  topupInfo: TopupInfo | null
+): number {
+  let gatewayMinTopup: number | undefined
+  if (isStripePayment(method.type)) {
+    gatewayMinTopup = topupInfo?.stripe_min_topup
+  } else if (isWooshpayPayment(method.type)) {
+    gatewayMinTopup = topupInfo?.wooshpay_min_topup
+  } else if (isWaffoPancakePayment(method.type)) {
+    gatewayMinTopup = topupInfo?.waffo_pancake_min_topup
+  }
+  const baseMinTopup =
+    typeof gatewayMinTopup === 'number'
+      ? gatewayMinTopup
+      : getMinTopupAmount(topupInfo)
+  return Math.max(method.min_topup || 0, baseMinTopup)
+}
+
+/**
  * CNY price of the preset amount cards for a gateway that charges in CNY
  * (WooshPay). pricePerAmount is the price of one unit of the entered amount
  * (one token with the Tokens display).

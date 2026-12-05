@@ -45,6 +45,7 @@ import {
 import {
   getDefaultPaymentType,
   getMinTopupAmount,
+  getPaymentMethodMinTopup,
   getWooshpayPresetPricing,
   dispatchSelectedPayment,
   isWooshpayPayment,
@@ -98,6 +99,7 @@ export function Wallet(props: WalletProps) {
   const {
     amount: paymentAmount,
     paymentInCny,
+    hasQuote,
     calculating,
     processing,
     calculatePaymentAmount,
@@ -184,21 +186,25 @@ export function Wallet(props: WalletProps) {
     setPaymentLoading(method.type)
 
     try {
-      // Validate minimum topup
-      const minTopup = getMinTopupAmount(topupInfo)
-      if (topupAmount < minTopup) {
+      // Validate the minimum topup of this method
+      if (topupAmount < getPaymentMethodMinTopup(method, topupInfo)) {
         return
       }
 
       // Calculate payment amount and show confirmation dialog. A WooshPay
       // amount that cannot be quoted is explained instead of being
-      // confirmed at a price of 0.
+      // confirmed at a price of 0. An answer that a later quote (another
+      // amount or method chosen meanwhile) replaced opens nothing: the
+      // dialog would confirm the current amount at a price not yet known.
       const isWooshpay = isWooshpayPayment(method.type)
-      const quote = await calculatePaymentAmount(topupAmount, method.type, {
+      const result = await calculatePaymentAmount(topupAmount, method.type, {
         tokensPerUnit,
         notifyFailure: isWooshpay,
       })
-      if (!quote && isWooshpay) {
+      if (result.status === 'superseded') {
+        return
+      }
+      if (result.status === 'failed' && isWooshpay) {
         return
       }
       setConfirmDialogOpen(true)
@@ -280,7 +286,13 @@ export function Wallet(props: WalletProps) {
     setPaymentLoading(loadingKey)
 
     try {
-      await calculatePaymentAmount(topupAmount, PAYMENT_TYPES.WAFFO)
+      const result = await calculatePaymentAmount(
+        topupAmount,
+        PAYMENT_TYPES.WAFFO
+      )
+      if (result.status === 'superseded') {
+        return
+      }
       setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
@@ -391,6 +403,12 @@ export function Wallet(props: WalletProps) {
         paymentAmount={paymentAmount}
         paymentMethod={selectedPaymentMethod}
         calculating={calculating}
+        // Other gateways keep confirming after a failed quote, as before.
+        quoteUnavailable={
+          !hasQuote &&
+          !!selectedPaymentMethod &&
+          isWooshpayPayment(selectedPaymentMethod.type)
+        }
         processing={processing || waffoProcessing || pancakeProcessing}
         discountRate={getDiscountRate()}
         usdExchangeRate={effectiveUsdExchangeRate}

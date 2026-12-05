@@ -24,6 +24,7 @@ import {
   dispatchSelectedPayment,
   getDefaultPaymentType,
   getMinTopupAmount,
+  getPaymentMethodMinTopup,
   getWooshpayAmountError,
   getWooshpayPresetPricing,
   isStripePayment,
@@ -93,6 +94,83 @@ describe('WooshPay top-up defaults', () => {
       expect(getDefaultPaymentType(topupInfo)).not.toBe(PAYMENT_TYPES.WOOSHPAY)
     }
   )
+})
+
+describe('pay method minimum top-up', () => {
+  // Stripe asks for at least 100 and comes first, so it sets the common
+  // minimum; the server checks a WooshPay order against 1 only.
+  const topupInfo: TopupInfo = {
+    enable_online_topup: false,
+    enable_stripe_topup: true,
+    stripe_min_topup: 100,
+    enable_wooshpay_topup: true,
+    wooshpay_min_topup: 1,
+    pay_methods: [
+      { name: 'Stripe', type: PAYMENT_TYPES.STRIPE, min_topup: 100 },
+      { name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY, min_topup: 1 },
+    ],
+    min_topup: 1,
+    amount_options: [],
+    discount: {},
+  }
+  const [stripe, wooshpay] = topupInfo.pay_methods
+
+  test('an amount of 10 is below the Stripe minimum but not the WooshPay one', () => {
+    expect(getMinTopupAmount(topupInfo)).toBe(100)
+    expect(getPaymentMethodMinTopup(stripe, topupInfo)).toBe(100)
+    expect(getPaymentMethodMinTopup(wooshpay, topupInfo)).toBe(1)
+  })
+
+  test('Waffo Pancake uses its own minimum, not the common one', () => {
+    expect(
+      getPaymentMethodMinTopup(
+        { name: 'Waffo Pancake', type: PAYMENT_TYPES.WAFFO_PANCAKE },
+        {
+          ...topupInfo,
+          enable_waffo_pancake_topup: true,
+          waffo_pancake_min_topup: 3,
+        }
+      )
+    ).toBe(3)
+  })
+
+  test('an epay method keeps the common minimum, raised by its own min_topup', () => {
+    const epayInfo: TopupInfo = {
+      ...topupInfo,
+      enable_online_topup: true,
+      min_topup: 5,
+    }
+    expect(
+      getPaymentMethodMinTopup({ name: 'Alipay', type: 'alipay' }, epayInfo)
+    ).toBe(5)
+    expect(
+      getPaymentMethodMinTopup(
+        { name: 'Alipay', type: 'alipay', min_topup: 2 },
+        epayInfo
+      )
+    ).toBe(5)
+    expect(
+      getPaymentMethodMinTopup(
+        { name: 'Alipay', type: 'alipay', min_topup: 50 },
+        epayInfo
+      )
+    ).toBe(50)
+  })
+
+  test('a gateway whose minimum the top-up info lacks falls back to the common minimum', () => {
+    expect(
+      getPaymentMethodMinTopup(
+        { name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY },
+        { ...topupInfo, wooshpay_min_topup: undefined }
+      )
+    ).toBe(100)
+  })
+
+  test('a min_topup set on a gateway method only raises its minimum', () => {
+    expect(
+      getPaymentMethodMinTopup({ ...wooshpay, min_topup: 20 }, topupInfo)
+    ).toBe(20)
+  })
 })
 
 describe('payment dispatch', () => {

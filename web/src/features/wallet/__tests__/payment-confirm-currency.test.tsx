@@ -16,19 +16,31 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { toast } from 'sonner'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { INTERFACE_LANGUAGE_OPTIONS, toIntlLocale } from '@/i18n/languages'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
+import { api } from '@/lib/api'
 
 import { PaymentConfirmDialog } from '../components/dialogs/payment-confirm-dialog'
 import { RechargeFormCard } from '../components/recharge-form-card'
 import { PAYMENT_TYPES } from '../constants'
+import { Wallet } from '../index'
 import { formatCnyAmount, type GatewayPresetPricing } from '../lib'
+import type { TopupInfo } from '../types'
 
 const i18n = createInstance()
 
@@ -42,7 +54,11 @@ beforeEach(async () => {
   })
 })
 
-function renderDialog(paymentAmount: number, paymentInCny?: boolean) {
+function renderDialog(
+  paymentAmount: number,
+  paymentInCny?: boolean,
+  quoteState: { calculating?: boolean; quoteUnavailable?: boolean } = {}
+) {
   render(
     <I18nextProvider i18n={i18n}>
       <PaymentConfirmDialog
@@ -52,13 +68,33 @@ function renderDialog(paymentAmount: number, paymentInCny?: boolean) {
         topupAmount={2}
         paymentAmount={paymentAmount}
         paymentMethod={{ name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY }}
-        calculating={false}
+        calculating={quoteState.calculating ?? false}
+        quoteUnavailable={quoteState.quoteUnavailable}
         processing={false}
         paymentInCny={paymentInCny}
       />
     </I18nextProvider>
   )
 }
+
+it('the payment can be confirmed once the amount is quoted', () => {
+  renderDialog(16, true)
+  expect(screen.getByRole('button', { name: 'Confirm Payment' })).toBeEnabled()
+})
+
+it.each([
+  { state: 'being quoted again', quoteState: { calculating: true } },
+  { state: 'without a quote', quoteState: { quoteUnavailable: true } },
+])(
+  'the payment cannot be confirmed while the amount is $state',
+  ({ quoteState }) => {
+    renderDialog(0, false, quoteState)
+    expect(
+      screen.getByRole('button', { name: 'Confirm Payment' })
+    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+  }
+)
 
 it.each([
   { amount: 16, shown: /^CNY\s16\.00$/ },
@@ -142,6 +178,78 @@ it('the amount field shows the quoted WooshPay amount in CNY', () => {
   expect(screen.getByText(/^CNY\s16\.00$/)).toBeVisible()
 })
 
+function renderPayMethods(topupInfo: TopupInfo, topupAmount: number) {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <RechargeFormCard
+        topupInfo={topupInfo}
+        presetAmounts={[]}
+        selectedPreset={null}
+        onSelectPreset={vi.fn()}
+        topupAmount={topupAmount}
+        onTopupAmountChange={vi.fn()}
+        paymentAmount={73}
+        calculating={false}
+        onPaymentMethodSelect={vi.fn()}
+        paymentLoading={null}
+        redemptionCode=''
+        onRedemptionCodeChange={vi.fn()}
+        onRedeem={vi.fn()}
+        redeeming={false}
+      />
+    </I18nextProvider>
+  )
+}
+
+// Stripe asks for at least 100 and sets the common minimum; the server
+// checks a WooshPay order against 1 only.
+const stripeAndWooshpayTopupInfo: TopupInfo = {
+  enable_online_topup: false,
+  enable_stripe_topup: true,
+  stripe_min_topup: 100,
+  enable_wooshpay_topup: true,
+  wooshpay_min_topup: 1,
+  pay_methods: [
+    { name: 'Stripe', type: PAYMENT_TYPES.STRIPE, min_topup: 100 },
+    { name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY, min_topup: 1 },
+  ],
+  min_topup: 1,
+  amount_options: [],
+  discount: {},
+}
+
+it('with Stripe at 100 and WooshPay at 1, an amount of 10 can be paid with WooshPay but not Stripe', () => {
+  renderPayMethods(stripeAndWooshpayTopupInfo, 10)
+
+  expect(screen.getByRole('button', { name: 'WooshPay' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /^Stripe\. / })).toBeDisabled()
+})
+
+it('with Stripe at 100 and WooshPay at 1, the amount field states and accepts a minimum of 1', () => {
+  renderPayMethods(stripeAndWooshpayTopupInfo, 10)
+
+  const field = screen.getByPlaceholderText('Minimum 1')
+  expect(field).toHaveAttribute('min', '1')
+})
+
+it('with only epay methods, the amount field keeps the common minimum', () => {
+  renderPayMethods(
+    {
+      enable_online_topup: true,
+      enable_stripe_topup: false,
+      pay_methods: [{ name: 'Alipay', type: 'alipay' }],
+      min_topup: 5,
+      stripe_min_topup: 1,
+      amount_options: [],
+      discount: {},
+    },
+    10
+  )
+
+  const field = screen.getByPlaceholderText('Minimum 5')
+  expect(field).toHaveAttribute('min', '5')
+})
+
 // Each interface language goes through toIntlLocale before reaching Intl;
 // the amount always has 2 decimals.
 it.each([
@@ -176,4 +284,166 @@ it.each(['not a language!', 'zhCN'])(
 
 it('a non-finite amount is shown as a dash', () => {
   expect(formatCnyAmount(Number.NaN, 'en')).toBe('-')
+})
+
+describe('wallet page: choosing a payment method', () => {
+  // WooshPay and an epay method (Alipay), both with a minimum of 1.
+  const topupInfo = {
+    enable_online_topup: true,
+    enable_stripe_topup: false,
+    enable_wooshpay_topup: true,
+    wooshpay_min_topup: 1,
+    wooshpay_unit_price: 7.3,
+    pay_methods: [
+      { name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY },
+      { name: 'Alipay', type: 'alipay' },
+    ],
+    min_topup: 1,
+    stripe_min_topup: 1,
+    amount_options: [],
+    discount: {},
+  }
+  const quoteUrls = {
+    wooshpay: '/api/user/wooshpay/amount',
+    alipay: '/api/user/amount',
+  }
+  const refusal = {
+    data: {
+      message: 'error',
+      data: 'Payment amount is too high',
+      message_key: 'Payment amount is too high',
+    },
+  }
+
+  // Quote replies the test holds back, by URL; other quotes succeed at once.
+  let heldQuotes: Record<string, Promise<unknown>[]> = {}
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((r) => {
+      resolve = r
+    })
+    return { promise, resolve }
+  }
+
+  function holdQuote(url: string) {
+    const reply = deferred<unknown>()
+    ;(heldQuotes[url] ??= []).push(reply.promise)
+    return reply
+  }
+
+  beforeEach(() => {
+    heldQuotes = {}
+    vi.spyOn(toast, 'error').mockReturnValue('shown')
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/api/user/topup/info') {
+        return { data: { success: true, data: topupInfo } }
+      }
+      if (url === '/api/user/self') {
+        return {
+          data: {
+            success: true,
+            data: { id: 1, quota: 0, used_quota: 0, request_count: 0 },
+          },
+        }
+      }
+      if (url.startsWith('/api/user/topup/self?')) {
+        return { data: { success: true, data: { items: [], total: 0 } } }
+      }
+      return { data: { success: true, data: null } }
+    })
+    vi.spyOn(api, 'post').mockImplementation(async (url: string) => {
+      const held = heldQuotes[url]?.shift()
+      if (held) return held
+      if (url === quoteUrls.wooshpay) {
+        return { data: { message: 'success', data: { amount: '7.30' } } }
+      }
+      return { data: { message: 'success', data: '1.00' } }
+    })
+  })
+
+  async function renderWallet() {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <Wallet />
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    const wooshpay = await screen.findByRole('button', { name: 'WooshPay' })
+    await waitFor(() => expect(wooshpay).toBeEnabled())
+    return {
+      wooshpay,
+      alipay: screen.getByRole('button', { name: 'Alipay' }),
+      amountField: screen.getByPlaceholderText('Minimum 1'),
+    }
+  }
+
+  it('a WooshPay quote that returns after the amount changed opens no confirm dialog', async () => {
+    const { wooshpay, amountField } = await renderWallet()
+    const chosen = holdQuote(quoteUrls.wooshpay)
+    const changed = holdQuote(quoteUrls.wooshpay)
+
+    fireEvent.click(wooshpay)
+    await waitFor(() => expect(wooshpay).toBeDisabled())
+    fireEvent.change(amountField, { target: { value: '20' } })
+    await act(async () => {
+      chosen.resolve({
+        data: { message: 'success', data: { amount: '7.30' } },
+      })
+    })
+    await waitFor(() => expect(wooshpay).toBeEnabled())
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+
+    await act(async () => {
+      changed.resolve({
+        data: { message: 'success', data: { amount: '146.00' } },
+      })
+    })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('a refused WooshPay quote opens no confirm dialog', async () => {
+    const { wooshpay } = await renderWallet()
+    const quote = holdQuote(quoteUrls.wooshpay)
+
+    fireEvent.click(wooshpay)
+    await act(async () => {
+      quote.resolve(refusal)
+    })
+    await waitFor(() => expect(wooshpay).toBeEnabled())
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(toast.error).toHaveBeenCalledWith('Payment amount is too high')
+  })
+
+  it('a quoted WooshPay payment opens the confirm dialog ready to confirm', async () => {
+    const { wooshpay } = await renderWallet()
+
+    fireEvent.click(wooshpay)
+    const dialog = await screen.findByRole('alertdialog')
+
+    expect(
+      within(dialog).getByRole('button', { name: 'Confirm Payment' })
+    ).toBeEnabled()
+  })
+
+  it('a refused epay quote still opens the confirm dialog ready to confirm', async () => {
+    const { alipay } = await renderWallet()
+    const quote = holdQuote(quoteUrls.alipay)
+
+    fireEvent.click(alipay)
+    await act(async () => {
+      quote.resolve(refusal)
+    })
+    const dialog = await screen.findByRole('alertdialog')
+
+    expect(
+      within(dialog).getByRole('button', { name: 'Confirm Payment' })
+    ).toBeEnabled()
+  })
 })
