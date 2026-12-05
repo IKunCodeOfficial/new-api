@@ -53,6 +53,13 @@ func wooshpayKeyHost(secretKey string) (host string, ok bool) {
 	}
 }
 
+// WooshpayKeyEnvironment names the WooshPay environment secretKey belongs to
+// by its API host; an empty key or one of unknown kind belongs to none ("").
+func WooshpayKeyEnvironment(secretKey string) string {
+	host, _ := wooshpayKeyHost(secretKey)
+	return host
+}
+
 // WooshpayKeyMatchesApiBase reports whether apiBase is the https origin of
 // the WooshPay environment secretKey belongs to.
 func WooshpayKeyMatchesApiBase(secretKey string, apiBase string) bool {
@@ -132,9 +139,10 @@ func ValidateWooshpayOption(key string, value string) error {
 		}
 	case "WooshpayApiBase":
 		// Only an origin: API paths are appended to it, so a path, query or
-		// credentials would change every request.
+		// credentials would change every request. A bare trailing # or ? parses
+		// to an empty fragment or query, so the raw value is checked as well.
 		base, err := url.Parse(NormalizeWooshpayApiBase(value))
-		if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil ||
+		if err != nil || strings.ContainsAny(value, "#?") || base.Scheme != "https" || base.Host == "" || base.User != nil ||
 			base.Path != "" || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || base.Opaque != "" {
 			return common.NewMessage("WooshPay API base must be an https:// origin without a path, such as https://api.wooshpay.com")
 		}

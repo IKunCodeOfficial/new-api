@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -21,7 +23,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -47,6 +48,25 @@ const (
 const wooshpayChargeCurrency = "CNY"
 
 const wooshpayHTTPTimeout = 15 * time.Second
+
+// wooshpayHTTPClient calls the WooshPay API. Top-ups are credited on what it
+// reads back, so it always verifies certificates: TLS_INSECURE_SKIP_VERIFY is
+// meant for relay channels and does not apply here. It uses the environment
+// proxy, does not follow redirects, and each request is bounded by
+// wooshpayHTTPTimeout.
+var wooshpayHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // WooshpayPayRequest is the wallet top-up request for WooshPay Checkout.
 type WooshpayPayRequest struct {
@@ -281,25 +301,9 @@ func RequestWooshpayPay(c *gin.Context) {
 		params["customer_email"] = user.Email
 	}
 
+	// The pending order is written before the Checkout Session exists, so a
+	// payment on the session always finds its order.
 	ctx := c.Request.Context()
-	var session wooshpaySession
-	if err := wooshpayRequest(ctx, account, http.MethodPost, "/v1/checkout/sessions", tradeNo, params, &session); err != nil {
-		logger.LogError(ctx, common.LogText("WooshPay failed to create Checkout Session alert=wooshpay_checkout_failed user_id=%d trade_no=%s amount=%d error=%q", id, tradeNo, req.Amount, err.Error()))
-		paymentError(c, common.NewMessage("Failed to start payment"))
-		return
-	}
-	// The customer is only ever sent to a WooshPay page over HTTPS.
-	payLink, err := url.Parse(session.URL)
-	payLinkHost := ""
-	if err == nil && payLink.Scheme == "https" {
-		payLinkHost = strings.ToLower(payLink.Hostname())
-	}
-	if payLinkHost != "wooshpay.com" && !strings.HasSuffix(payLinkHost, ".wooshpay.com") {
-		logger.LogError(ctx, common.LogText("WooshPay Checkout Session has no valid payment URL, no order created user_id=%d trade_no=%s session_id=%s pay_link=%q", id, tradeNo, session.ID, session.URL))
-		paymentError(c, common.NewMessage("Failed to start payment"))
-		return
-	}
-
 	topUp := &model.TopUp{
 		UserId:          id,
 		Amount:          purchasedUnits,
@@ -312,8 +316,37 @@ func RequestWooshpayPay(c *gin.Context) {
 		Pricing:         &model.TopUpPricing{UnitPrice: unitPrice, TestMode: account.testMode()},
 	}
 	if err := topUp.Insert(); err != nil {
-		logger.LogError(ctx, common.LogText("WooshPay Checkout Session created but top-up order insert failed, a payment on it is not credited, needs manual handling alert=wooshpay_paid_not_credited user_id=%d trade_no=%s session_id=%s amount=%d error=%q", id, tradeNo, session.ID, req.Amount, err.Error()))
+		logger.LogError(ctx, common.LogText("WooshPay top-up order insert failed, no Checkout Session created user_id=%d trade_no=%s amount=%d error=%q", id, tradeNo, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))
+		return
+	}
+
+	var session wooshpaySession
+	payLinkValid := false
+	if err := wooshpayRequest(ctx, account, http.MethodPost, "/v1/checkout/sessions", tradeNo, params, &session); err != nil {
+		logger.LogError(ctx, common.LogText("WooshPay failed to create Checkout Session alert=wooshpay_checkout_failed user_id=%d trade_no=%s amount=%d error=%q", id, tradeNo, req.Amount, err.Error()))
+	} else {
+		// The customer is only ever sent to a WooshPay page over HTTPS.
+		payLink, err := url.Parse(session.URL)
+		payLinkHost := ""
+		if err == nil && payLink.Scheme == "https" {
+			payLinkHost = strings.ToLower(payLink.Hostname())
+		}
+		payLinkValid = payLinkHost == "wooshpay.com" || strings.HasSuffix(payLinkHost, ".wooshpay.com")
+		if !payLinkValid {
+			logger.LogError(ctx, common.LogText("WooshPay Checkout Session has no valid payment URL alert=wooshpay_checkout_failed user_id=%d trade_no=%s session_id=%s pay_link=%q", id, tradeNo, session.ID, session.URL))
+		}
+	}
+	if !payLinkValid {
+		// The customer gets no payment link. A payment that still arrives
+		// completes a failed order (see model.RechargeWooshpay).
+		LockOrder(tradeNo)
+		err := model.UpdatePendingTopUpStatus(tradeNo, model.PaymentProviderWooshpay, common.TopUpStatusFailed)
+		UnlockOrder(tradeNo)
+		if err != nil {
+			logger.LogWarn(ctx, common.LogText("WooshPay failed to mark the order of an unstarted checkout as failed trade_no=%s error=%q", tradeNo, err.Error()))
+		}
+		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
 	logger.LogInfo(ctx, common.LogText("WooshPay top-up order created user_id=%d trade_no=%s session_id=%s amount=%d units=%d money=%s", id, tradeNo, session.ID, req.Amount, purchasedUnits, chargedMoney.StringFixed(2)))
@@ -673,8 +706,11 @@ func completeWooshpayOrderByIntent(ctx context.Context, order *model.TopUp, inte
 	switch {
 	case err == nil:
 	case errors.Is(err, model.ErrTopUpStatusInvalid):
-		// Already completed, by the webhook or an earlier request.
-		return nil
+		// Already completed, by the webhook or an earlier request. The order
+		// does not record the PaymentIntent it was credited with, so this one
+		// may be a second payment that is still owed.
+		logger.LogWarn(ctx, common.LogText("WooshPay manual completion refused, the order was already completed, nothing credited trade_no=%s payment_intent=%s", order.TradeNo, intentID))
+		return common.NewMessage("This order was already completed, so nothing was credited; if this PaymentIntent is a different payment, check it in WooshPay")
 	case errors.Is(err, model.ErrTopUpNotFound):
 		return common.NewMessage("Top-up order does not exist")
 	case errors.Is(err, model.ErrPaymentMethodMismatch):
@@ -757,7 +793,7 @@ func wooshpayRequest(ctx context.Context, account wooshpayAccount, method string
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
 
-	resp, err := service.GetHttpClient().Do(req)
+	resp, err := wooshpayHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}

@@ -2,8 +2,10 @@ package model
 
 import (
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -313,6 +315,10 @@ func UpdateOption(key string, value string) error {
 	if err := validateOptionValue(key, value); err != nil {
 		return err
 	}
+	if isWooshpayOptionKey(key) {
+		wooshpayOptionMutex.Lock()
+		defer wooshpayOptionMutex.Unlock()
+	}
 	if err := validateWooshpayEnvironment(map[string]string{key: value}); err != nil {
 		return err
 	}
@@ -337,13 +343,29 @@ func UpdateOption(key string, value string) error {
 	return updateOptionMap(key, value)
 }
 
+// wooshpayOptionMutex serializes the check and the write of WooshPay saves in
+// this process, so two saves cannot each pass against the settings the other
+// is replacing. It is taken before any other option mutex and never while one
+// is held.
+var wooshpayOptionMutex sync.Mutex
+
+// isWooshpayOptionKey reports whether key is a WooshPay setting, whose saves
+// hold wooshpayOptionMutex.
+func isWooshpayOptionKey(key string) bool {
+	return strings.HasPrefix(key, "Wooshpay")
+}
+
 // validateWooshpayEnvironment checks the WooshPay settings a save would leave
-// in place; a setting not being saved keeps its stored value. A secret key
-// must not be paired with the API base of the other environment, and WooshPay
-// can only be on while the keys of one environment and a server address its
-// customers can return to are set (setting.ValidateWooshpayServerAddress).
-// Saves without a WooshPay setting are not checked. The admin page saves every
-// changed WooshPay setting together through UpdateOptionsBulk.
+// in place; a setting not being saved keeps its stored value, read from the
+// database so the settings of this node, which another node's save may have
+// left stale, cannot pass a mismatched pair. A secret key must not be paired
+// with the API base of the other environment, a key moved to the other
+// environment needs that environment's webhook secret in the same save, and
+// WooshPay can only be on while the keys of one environment and a server
+// address its customers can return to are set
+// (setting.ValidateWooshpayServerAddress). Saves without a WooshPay setting
+// are not checked. The admin page saves every changed WooshPay setting
+// together through UpdateOptionsBulk. Callers hold wooshpayOptionMutex.
 func validateWooshpayEnvironment(values map[string]string) error {
 	secretKey, keySaved := values["WooshpaySecretKey"]
 	apiBase, baseSaved := values["WooshpayApiBase"]
@@ -352,17 +374,31 @@ func validateWooshpayEnvironment(values map[string]string) error {
 	if !keySaved && !baseSaved && !secretSaved && !enabledSaved {
 		return nil
 	}
+	// A setting without a database row has its in-memory default.
+	stored := map[string]string{
+		"WooshpaySecretKey":     setting.WooshpaySecretKey,
+		"WooshpayApiBase":       setting.WooshpayApiBase,
+		"WooshpayWebhookSecret": setting.WooshpayWebhookSecret,
+		"WooshpayEnabled":       strconv.FormatBool(setting.WooshpayEnabled),
+	}
+	var rows []Option
+	if err := DB.Where(commonKeyCol+" IN ?", slices.Collect(maps.Keys(stored))).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		stored[row.Key] = row.Value
+	}
 	if !keySaved {
-		secretKey = setting.WooshpaySecretKey
+		secretKey = stored["WooshpaySecretKey"]
 	}
 	if !baseSaved {
-		apiBase = setting.WooshpayApiBase
+		apiBase = stored["WooshpayApiBase"]
 	}
 	if !secretSaved {
-		webhookSecret = setting.WooshpayWebhookSecret
+		webhookSecret = stored["WooshpayWebhookSecret"]
 	}
 	if !enabledSaved {
-		enabled = strconv.FormatBool(setting.WooshpayEnabled)
+		enabled = stored["WooshpayEnabled"]
 	}
 	// Switching WooshPay off without touching the key or the API base must
 	// work even while the stored pair is mismatched.
@@ -371,6 +407,16 @@ func validateWooshpayEnvironment(values map[string]string) error {
 		if err := setting.ValidateWooshpayKeyBase(secretKey, apiBase); err != nil {
 			return err
 		}
+	}
+	// WooshPay signs the webhooks of each environment with the secret of the
+	// endpoint registered there, so the stored webhook secret belongs to the
+	// environment of the stored key. A key moved to another environment,
+	// cleared, or set while a secret is left behind must replace or clear that
+	// secret in the same save. Without a stored secret nothing is bound yet.
+	storedSecret := strings.TrimSpace(stored["WooshpayWebhookSecret"])
+	if keySaved && storedSecret != "" && strings.TrimSpace(webhookSecret) == storedSecret &&
+		setting.WooshpayKeyEnvironment(secretKey) != setting.WooshpayKeyEnvironment(stored["WooshpaySecretKey"]) {
+		return common.NewMessage("Moving the WooshPay secret key to another environment, or clearing it, needs the webhook secret to be replaced or cleared in the same save")
 	}
 	if enabled != "true" {
 		return nil
@@ -390,6 +436,15 @@ func validateWooshpayEnvironment(values map[string]string) error {
 func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
+	}
+	// Held through the passkey-domain hand-off and the in-memory update, and
+	// taken before requestPolicyOptionMutex and passkeyOptionMutex.
+	for key := range values {
+		if isWooshpayOptionKey(key) {
+			wooshpayOptionMutex.Lock()
+			defer wooshpayOptionMutex.Unlock()
+			break
+		}
 	}
 	// Checked before the passkey-domain hand-off, which saves the whole bundle.
 	if err := validateWooshpayEnvironment(values); err != nil {

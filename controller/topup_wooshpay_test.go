@@ -54,10 +54,9 @@ func setupWooshpayTest(t *testing.T, api http.HandlerFunc) {
 	t.Cleanup(server.Close)
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	client := service.GetHttpClient()
-	transport := client.Transport
-	client.Transport = wooshpayTestTransport{target: target}
-	t.Cleanup(func() { client.Transport = transport })
+	transport := wooshpayHTTPClient.Transport
+	wooshpayHTTPClient.Transport = wooshpayTestTransport{target: target}
+	t.Cleanup(func() { wooshpayHTTPClient.Transport = transport })
 
 	enabled, secretKey, webhookSecret, apiBase := setting.WooshpayEnabled, setting.WooshpaySecretKey, setting.WooshpayWebhookSecret, setting.WooshpayApiBase
 	unitPrice, minTopUp := setting.WooshpayUnitPrice, setting.WooshpayMinTopUp
@@ -220,11 +219,13 @@ func TestWooshpayUnitAmountFen(t *testing.T) {
 	}
 }
 
-// The Checkout Session is created before the order, carries the amounts the
-// webhook later checks, and a gateway failure, a payment URL outside WooshPay
-// or a server address that cannot build return URLs leaves no dangling order.
-// The order stores the purchased units and the money actually charged.
-func TestRequestWooshpayPayCreatesSessionBeforeOrder(t *testing.T) {
+// The pending order is written before the Checkout Session is created, so a
+// payment on the session always finds it. The session carries the amounts the
+// webhook later checks; a gateway failure or a payment URL outside WooshPay
+// closes the order as failed, and a server address that cannot build return
+// URLs creates no order at all. The order stores the purchased units and the
+// money actually charged.
+func TestRequestWooshpayPayCreatesOrderBeforeSession(t *testing.T) {
 	var sessionBody map[string]any
 	var idempotencyKey, authorization string
 	fail := true
@@ -238,6 +239,10 @@ func TestRequestWooshpayPayCreatesSessionBeforeOrder(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, common.Unmarshal(raw, &sessionBody))
 		idempotencyKey, authorization = r.Header.Get("Idempotency-Key"), r.Header.Get("Authorization")
+		order := model.GetTopUpByTradeNo(idempotencyKey)
+		if assert.NotNil(t, order, "the order exists before its Checkout Session") {
+			assert.Equal(t, common.TopUpStatusPending, order.Status)
+		}
 		if fail {
 			w.WriteHeader(http.StatusPaymentRequired)
 			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","code":"amount_too_small","message":"no"}}`))
@@ -251,11 +256,21 @@ func TestRequestWooshpayPayCreatesSessionBeforeOrder(t *testing.T) {
 	pay := func() map[string]any {
 		return postJSON(t, RequestWooshpayPay, http.MethodPost, "/api/user/wooshpay/pay", `{"amount":2,"payment_method":"wooshpay"}`, userID)
 	}
+	failedOrders := func() int64 {
+		var count int64
+		require.NoError(t, model.DB.Model(&model.TopUp{}).Where("status = ?", common.TopUpStatusFailed).Count(&count).Error)
+		return count
+	}
+	countOrders := func() int64 {
+		var count int64
+		require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&count).Error)
+		return count
+	}
 	out := pay()
 	assert.Equal(t, "error", out["message"])
-	var count int64
-	require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&count).Error)
-	assert.Zero(t, count, "no order without a Checkout Session")
+	assert.Equal(t, "Failed to start payment", out["data"])
+	assert.EqualValues(t, 1, countOrders())
+	assert.EqualValues(t, 1, failedOrders(), "the order of a Checkout Session that failed is closed")
 
 	// The customer is only sent to a WooshPay page over HTTPS.
 	fail = false
@@ -268,8 +283,8 @@ func TestRequestWooshpayPayCreatesSessionBeforeOrder(t *testing.T) {
 		assert.Equal(t, "error", out["message"], link)
 		assert.Equal(t, "Failed to start payment", out["data"], link)
 	}
-	require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&count).Error)
-	assert.Zero(t, count, "no order for a payment URL outside WooshPay")
+	assert.EqualValues(t, 7, countOrders())
+	assert.EqualValues(t, 7, failedOrders(), "the order of a payment URL outside WooshPay is closed")
 
 	// Without an absolute server address there is no page to return the
 	// customer to: the checkout is refused before WooshPay is called.
@@ -281,8 +296,7 @@ func TestRequestWooshpayPayCreatesSessionBeforeOrder(t *testing.T) {
 		assert.Equal(t, "Payment return address is not configured; set the server address in system settings", out["data"], address)
 		assert.Equal(t, calls, gatewayCalls, "WooshPay is not called: %q", address)
 	}
-	require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&count).Error)
-	assert.Zero(t, count, "no order without return URLs")
+	assert.EqualValues(t, 7, countOrders(), "no order without return URLs")
 	system_setting.ServerAddress = "https://example.com/"
 
 	sessionURL = "https://checkouttest.wooshpay.com/cs_test_1"
@@ -577,7 +591,10 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 		"WooshpayUnitPrice": {"", "0", "-1", "NaN", "Inf", "abc"},
 		"WooshpayMinTopUp":  {"", "0", "-1", "1.5", "10001"},
 		"WooshpayApiBase": {"", "http://api.wooshpay.com", "api.wooshpay.com", "https://api.wooshpay.com/v1",
-			"https://api.wooshpay.com?x=1", "https://user@api.wooshpay.com", "https://api.wooshpay.com#x", "https://"},
+			"https://api.wooshpay.com?x=1", "https://user@api.wooshpay.com", "https://api.wooshpay.com#x", "https://",
+			// A bare # or ? parses to an empty fragment or query but would
+			// still cut every API path off the request URL.
+			"https://api.wooshpay.com#", "https://api.wooshpay.com?", "https://api.wooshpay.com#/"},
 		"WooshpayEnabled": {"", "yes", "1"},
 	}
 	for key, values := range rejected {
@@ -606,7 +623,18 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 	// The key and the API base are saved separately, so each is checked
 	// against the stored other one.
 	assert.Error(t, model.UpdateOption("WooshpaySecretKey", "sk_live_x"), "a live key against the test API base")
-	require.NoError(t, model.UpdateOption("WooshpaySecretKey", "sk_test_x"))
+	// A stored webhook secret belongs to the environment of the stored key,
+	// here none: a key saved without replacing it is refused and writes
+	// nothing, and the same key saved with a new secret is accepted.
+	const needsSecret = "Moving the WooshPay secret key to another environment, or clearing it, needs the webhook secret to be replaced or cleared in the same save"
+	err := model.UpdateOption("WooshpaySecretKey", "sk_test_x")
+	require.Error(t, err)
+	assert.Equal(t, needsSecret, err.Error())
+	assert.Empty(t, setting.WooshpaySecretKey)
+	assert.Error(t, model.DB.Where(&model.Option{Key: "WooshpaySecretKey"}).First(&model.Option{}).Error, "no key row is written")
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{"WooshpaySecretKey": "sk_test_x", "WooshpayWebhookSecret": "whsec_test"}))
+	assert.Equal(t, "sk_test_x", setting.WooshpaySecretKey)
+	assert.Equal(t, "whsec_test", setting.WooshpayWebhookSecret)
 	assert.Error(t, model.UpdateOption("WooshpayApiBase", "https://api.wooshpay.com"), "the live API base against a test key")
 	assert.Equal(t, "https://apitest.wooshpay.com", setting.WooshpayApiBase)
 
@@ -634,7 +662,7 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 
 	// Checkouts return the customer under the server address, so WooshPay
 	// cannot be switched on while it is not an absolute http(s) URL.
-	const liveSave = `{"secret_key":" sk_live_x ","webhook_secret":"","api_base":"https://api.wooshpay.com/","unit_price":9.5,"min_topup":2,"enabled":true}`
+	const liveSave = `{"secret_key":" sk_live_x ","webhook_secret":" whsec_live ","api_base":"https://api.wooshpay.com/","unit_price":9.5,"min_topup":2,"enabled":true}`
 	// Customers must be able to reach it: not this machine, and over https
 	// with a live key.
 	const notAbsolute = "WooshPay can only be enabled once the server address in system settings is an absolute http(s) URL"
@@ -654,12 +682,30 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 	}
 	system_setting.ServerAddress = "https://example.com/"
 
-	// Moving to the live environment, with a new price, is one save; blank
-	// secrets keep their values.
+	// WooshPay signs each environment's webhooks with the secret of the
+	// endpoint registered there, so a key moved to the other environment
+	// without that environment's webhook secret, left blank or the stored one
+	// again, is refused and writes nothing.
+	for _, body := range []string{
+		`{"secret_key":"sk_live_x","webhook_secret":"","api_base":"https://api.wooshpay.com","min_topup":2,"enabled":true}`,
+		`{"secret_key":"sk_live_x","api_base":"https://api.wooshpay.com","min_topup":2}`,
+		`{"secret_key":"sk_live_x","webhook_secret":"whsec_test","api_base":"https://api.wooshpay.com","min_topup":2}`,
+	} {
+		out = save(body)
+		assert.Equal(t, false, out["success"], body)
+		assert.Equal(t, needsSecret, out["message"], body)
+	}
+	assert.Equal(t, "sk_test_x", setting.WooshpaySecretKey)
+	assert.Equal(t, "https://apitest.wooshpay.com", setting.WooshpayApiBase)
+	assert.Equal(t, "10000", storedMinTopUp())
+	assert.False(t, setting.WooshpayEnabled)
+
+	// Moving to the live environment with its webhook secret and a new price
+	// is one save.
 	out = save(liveSave)
 	require.Equal(t, true, out["success"], out)
 	assert.Equal(t, "sk_live_x", setting.WooshpaySecretKey)
-	assert.Equal(t, "whsec_saved", setting.WooshpayWebhookSecret)
+	assert.Equal(t, "whsec_live", setting.WooshpayWebhookSecret)
 	assert.Equal(t, "https://api.wooshpay.com", setting.WooshpayApiBase)
 	assert.Equal(t, 9.5, setting.WooshpayUnitPrice)
 	assert.Equal(t, 2, setting.WooshpayMinTopUp)
@@ -676,7 +722,7 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 	assert.Equal(t, "http://localhost:3000", system_setting.ServerAddress)
 	assert.True(t, setting.WooshpayEnabled)
 	assert.Equal(t, "invalid_server_address", wooshpayUnavailableReason())
-	err := model.UpdateOption("WooshpayWebhookSecret", "whsec_saved")
+	err = model.UpdateOption("WooshpayWebhookSecret", "whsec_saved")
 	require.Error(t, err)
 	assert.Equal(t, localhost, err.Error())
 	// Also when the bundle carries a passkey-domain setting, which hands the
@@ -684,17 +730,25 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 	err = model.UpdateOptionsBulk(map[string]string{"passkey.origins": "https://pay.example.com", "WooshpayWebhookSecret": "whsec_rotated"})
 	require.Error(t, err)
 	assert.Equal(t, localhost, err.Error())
-	assert.Equal(t, "whsec_saved", setting.WooshpayWebhookSecret)
+	assert.Equal(t, "whsec_live", setting.WooshpayWebhookSecret)
 	require.NoError(t, model.UpdateOption("ServerAddress", "https://pay.example.com"))
 	assert.Empty(t, wooshpayUnavailableReason())
 	require.NoError(t, model.UpdateOptionsBulk(map[string]string{"WooshpayMinTopUp": "3", "WooshpayEnabled": "true"}))
 	require.NoError(t, model.UpdateOption("WooshpayMinTopUp", "2"))
 	assert.Equal(t, 2, setting.WooshpayMinTopUp)
+	// A key rotated within its environment keeps the webhook secret, and a
+	// blank secret keeps the stored one.
+	out = save(`{"secret_key":"sk_live_y","webhook_secret":""}`)
+	require.Equal(t, true, out["success"], out)
+	assert.Equal(t, "sk_live_y", setting.WooshpaySecretKey)
+	assert.Equal(t, "whsec_live", setting.WooshpayWebhookSecret)
+	out = save(`{"secret_key":"sk_live_x","min_topup":2}`)
+	require.Equal(t, true, out["success"], out)
 
 	// The audit log names the changed settings, never their values.
 	var audit model.AuditLog
 	require.NoError(t, model.DB.Where("action = ? AND success = ?", "option.update", true).Order("id desc").First(&audit).Error)
-	assert.Equal(t, "Updated system setting WooshpayApiBase, WooshpayEnabled, WooshpayMinTopUp, WooshpaySecretKey, WooshpayUnitPrice", audit.Content)
+	assert.Equal(t, "Updated system setting WooshpayMinTopUp, WooshpaySecretKey", audit.Content)
 	assert.NotContains(t, audit.Content, "sk_live_x")
 
 	out = save(`{}`)
@@ -702,11 +756,29 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 
 	require.Equal(t, true, save(`{"enabled":false}`)["success"])
 
+	// The settings a save leaves in place are read from the database, not from
+	// this node's memory, which lags a save made on another node: here the
+	// database holds the test environment while memory still holds the live
+	// one, so the live API base alone is refused.
+	const keyBase = "WooshPay test secret keys (sk_test_) need the API base https://apitest.wooshpay.com, and live secret keys (sk_live_) need https://api.wooshpay.com"
+	storeOption := func(key string, value string) {
+		require.NoError(t, model.DB.Save(&model.Option{Key: key, Value: value}).Error)
+	}
+	storeOption("WooshpaySecretKey", "sk_test_x")
+	storeOption("WooshpayApiBase", "https://apitest.wooshpay.com")
+	require.Equal(t, "sk_live_x", setting.WooshpaySecretKey)
+	err = model.UpdateOption("WooshpayApiBase", "https://api.wooshpay.com")
+	require.Error(t, err)
+	assert.Equal(t, keyBase, err.Error())
+	out = save(`{"api_base":"https://api.wooshpay.com"}`)
+	assert.Equal(t, keyBase, out["message"])
+
 	// A mismatched stored pair (saved before the cross-check existed, or by
 	// another node) cannot block switching WooshPay off, alone or with other
 	// settings; a save that touches the key or the API base is still checked.
+	storeOption("WooshpaySecretKey", "sk_live_x")
+	storeOption("WooshpayEnabled", "true")
 	setting.WooshpayEnabled, setting.WooshpaySecretKey, setting.WooshpayApiBase = true, "sk_live_x", "https://apitest.wooshpay.com"
-	const keyBase = "WooshPay test secret keys (sk_test_) need the API base https://apitest.wooshpay.com, and live secret keys (sk_live_) need https://api.wooshpay.com"
 	out = save(`{"enabled":false,"api_base":"https://apitest.wooshpay.com"}`)
 	assert.Equal(t, keyBase, out["message"])
 	assert.True(t, setting.WooshpayEnabled)
@@ -714,9 +786,28 @@ func TestWooshpayOptionsRejectInvalidValues(t *testing.T) {
 	require.Equal(t, true, out["success"], out)
 	assert.False(t, setting.WooshpayEnabled)
 	assert.Equal(t, 4, setting.WooshpayMinTopUp)
+	storeOption("WooshpayEnabled", "true")
 	setting.WooshpayEnabled = true
 	require.NoError(t, model.UpdateOption("WooshpayEnabled", "false"))
 	assert.False(t, setting.WooshpayEnabled)
+
+	// Clearing the key would unbind the stored webhook secret from its
+	// environment, so a key cleared on its own is refused: otherwise a key of
+	// the other environment could follow and keep this secret. The secret is
+	// cleared first, then the key.
+	storeOption("WooshpayApiBase", "https://api.wooshpay.com")
+	setting.WooshpayApiBase = "https://api.wooshpay.com"
+	err = model.UpdateOption("WooshpaySecretKey", "")
+	require.Error(t, err)
+	assert.Equal(t, needsSecret, err.Error())
+	var storedKey model.Option
+	require.NoError(t, model.DB.Where(&model.Option{Key: "WooshpaySecretKey"}).First(&storedKey).Error)
+	assert.Equal(t, "sk_live_x", storedKey.Value)
+	assert.Equal(t, "sk_live_x", setting.WooshpaySecretKey)
+	require.NoError(t, model.UpdateOption("WooshpayWebhookSecret", ""))
+	require.NoError(t, model.UpdateOption("WooshpaySecretKey", ""))
+	assert.Empty(t, setting.WooshpaySecretKey)
+	assert.Empty(t, setting.WooshpayWebhookSecret)
 }
 
 // The settings a request works with are read once: a change saved while a
@@ -922,10 +1013,16 @@ func TestAdminCompleteWooshpayOrderRequiresPaymentProof(t *testing.T) {
 	assert.Equal(t, common.TopUpStatusPending, model.GetTopUpByTradeNo(pending).Status)
 	assert.Zero(t, userQuota())
 
-	for range 2 {
-		out := complete(`{"trade_no":"` + closed + `","payment_intent_id":" pi_closed "}`)
-		require.Equal(t, true, out["success"], out)
-	}
+	out := complete(`{"trade_no":"` + closed + `","payment_intent_id":" pi_closed "}`)
+	require.Equal(t, true, out["success"], out)
+	// The order does not record which PaymentIntent credited it, so a second
+	// completion is not reported as a success: nothing is credited, and the
+	// administrator is told to check the payment in WooshPay.
+	errorLog := captureWooshpayErrorLog(t)
+	out = complete(`{"trade_no":"` + closed + `","payment_intent_id":"pi_closed"}`)
+	assert.Equal(t, false, out["success"], out)
+	assert.Equal(t, "This order was already completed, so nothing was credited; if this PaymentIntent is a different payment, check it in WooshPay", out["message"])
+	assert.Contains(t, errorLog.String(), "the order was already completed, nothing credited trade_no="+closed+" payment_intent=pi_closed")
 	assert.Equal(t, common.TopUpStatusSuccess, model.GetTopUpByTradeNo(closed).Status)
 	assert.Equal(t, 5_000_000, userQuota(), "completed once")
 	// The top-up log records the completion as an administrator's.
@@ -937,7 +1034,7 @@ func TestAdminCompleteWooshpayOrderRequiresPaymentProof(t *testing.T) {
 	assert.Contains(t, topupLogs[0].Other, `"callback_payment_method":"admin"`)
 
 	// A pending order is completed with its PaymentIntent too.
-	out := complete(`{"trade_no":"` + pending + `","payment_intent_id":"pi_pending"}`)
+	out = complete(`{"trade_no":"` + pending + `","payment_intent_id":"pi_pending"}`)
 	require.Equal(t, true, out["success"], out)
 	assert.Equal(t, 10_000_000, userQuota())
 }
