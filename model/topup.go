@@ -29,7 +29,8 @@ type TopUp struct {
 	// Pricing is what a self-priced gateway order was priced with when it is
 	// created; it is not stored. The rebate paid snapshot taken in
 	// AfterCreate uses it rather than the live settings, which an
-	// administrator may change while the order is being created.
+	// administrator may change while the order is being created. Only
+	// WooshPay orders read it.
 	Pricing *TopUpPricing `json:"-" gorm:"-"`
 }
 

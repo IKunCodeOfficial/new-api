@@ -104,8 +104,9 @@ func (RebateExclusion) TableName() string { return "rebate_exclusions" }
 // Creem and Stripe are the two channels whose stored value is not a discountable
 // price, so they are valued by the purchased quantity; the rest recover the
 // list-price value of the order by dividing the charged money by the unit price
-// in effect. pricedUnitPrice is the unit price the order was priced with when
-// it is known (TopUp.Pricing); zero uses the current setting.
+// in effect. pricedUnitPrice is the unit price a WooshPay order was priced with
+// when it is known (TopUp.Pricing); zero uses the current setting, and the
+// other channels ignore it.
 func paidQuotaFromCharge(provider string, amount int64, money float64, pricedUnitPrice float64) (int, bool) {
 	// Online-paid subscriptions (upsertSubscriptionTopUpTx) and unpaid test orders
 	// reach here with a zero amount; they must not leave a paid-amount row behind.
@@ -152,14 +153,14 @@ func paidQuotaFromCharge(provider string, amount int64, money float64, pricedUni
 		unitPrice = setting.WaffoPancakeUnitPrice
 	case PaymentProviderWooshpay:
 		unitPrice = setting.WooshpayUnitPrice
+		if pricedUnitPrice > 0 {
+			unitPrice = pricedUnitPrice
+		}
 	default:
 		// Unknown or not-yet-supported channels (including balance, which only
 		// shows up when a database was edited by hand) store nothing rather than
 		// guessing a paid amount.
 		return 0, false
-	}
-	if pricedUnitPrice > 0 {
-		unitPrice = pricedUnitPrice
 	}
 	if unitPrice <= 0 {
 		return 0, false
@@ -202,7 +203,9 @@ func (topUp *TopUp) AfterCreate(tx *gorm.DB) error {
 	var pricedUnitPrice float64
 	testMode := provider == PaymentProviderWaffo && setting.WaffoSandbox || provider == PaymentProviderCreem && setting.CreemTestMode ||
 		provider == PaymentProviderWooshpay && setting.IsWooshpayTestSecretKey(setting.WooshpaySecretKey)
-	if topUp.Pricing != nil {
+	// Only WooshPay orders carry the price they were created with; the
+	// other channels keep their own test-mode reading.
+	if provider == PaymentProviderWooshpay && topUp.Pricing != nil {
 		pricedUnitPrice, testMode = topUp.Pricing.UnitPrice, topUp.Pricing.TestMode
 	}
 	paid, ok := paidQuotaFromCharge(provider, topUp.Amount, topUp.Money, pricedUnitPrice)
