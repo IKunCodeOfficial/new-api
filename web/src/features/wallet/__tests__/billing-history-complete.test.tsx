@@ -209,6 +209,23 @@ test('a failed completion keeps the confirmation open with the amount', async ()
   expect(screen.getByLabelText('Amount collected')).toHaveValue('40')
 })
 
+test('a refused completion reloads the order list once', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: false, message: 'Order is not pending' },
+  })
+  const user = await openConfirm()
+  const loadsBefore = vi.mocked(api.get).mock.calls.length
+  await user.click(screen.getByRole('button', { name: 'Confirm' }))
+
+  await waitFor(() =>
+    expect(vi.mocked(api.get).mock.calls.length).toBe(loadsBefore + 1)
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+  )
+  expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+})
+
 function mockOrders(
   orders: Array<{ status: string; payment_method: string }>
 ): void {

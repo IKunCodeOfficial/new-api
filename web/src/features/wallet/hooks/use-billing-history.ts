@@ -116,10 +116,14 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
           return true
         } else {
           handleServerError(response, i18next.t('Failed to complete order'))
+          // A refusal usually means the order changed meanwhile (e.g. a
+          // webhook completed it); show its current state.
+          await fetchBillingHistory()
           return false
         }
       } catch (error) {
         handleServerError(error, i18next.t('Failed to complete order'))
+        await fetchBillingHistory()
         return false
       } finally {
         setCompleting(false)
