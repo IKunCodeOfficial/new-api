@@ -367,6 +367,38 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		})
 	}
 
+	// The WooshPay routes are refused to a token without the wallet or option
+	// scope they are declared with, and served with it.
+	root := createMiddlewarePATUser(t, "route-rule-root", "middleware-root-legacy-token")
+	require.NoError(t, model.DB.Model(root).Update("role", common.RoleRootUser).Error)
+	walletRead, _ := createMiddlewareScopedToken(t, root.Id, 0, "wallet:read")
+	walletWrite, _ := createMiddlewareScopedToken(t, root.Id, 0, "wallet:write")
+	optionRead, _ := createMiddlewareScopedToken(t, root.Id, 0, "option:read")
+	optionWrite, _ := createMiddlewareScopedToken(t, root.Id, 0, "option:write")
+	router.POST("/api/user/wooshpay/pay", UserAuth(), ok)
+	router.POST("/api/user/wooshpay/amount", UserAuth(), ok)
+	router.PUT("/api/option/wooshpay/environment", RootAuth(), ok)
+	for _, test := range []struct {
+		method, path, token string
+		status              int
+	}{
+		{http.MethodPost, "/api/user/wooshpay/pay", walletRead, http.StatusForbidden},
+		{http.MethodPost, "/api/user/wooshpay/pay", walletWrite, http.StatusOK},
+		{http.MethodPost, "/api/user/wooshpay/amount", optionWrite, http.StatusForbidden},
+		{http.MethodPost, "/api/user/wooshpay/amount", walletRead, http.StatusOK},
+		{http.MethodPut, "/api/option/wooshpay/environment", optionRead, http.StatusForbidden},
+		{http.MethodPut, "/api/option/wooshpay/environment", optionWrite, http.StatusOK},
+	} {
+		request := httptest.NewRequest(test.method, test.path, nil)
+		request.Header.Set("Authorization", "Bearer "+test.token)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		assert.Equal(t, test.status, response.Code, "%s %s: %s", test.method, test.path, response.Body.String())
+		if test.status == http.StatusForbidden {
+			assert.Contains(t, response.Body.String(), `"code":"ACCESS_TOKEN_SCOPE_DENIED"`, "%s %s", test.method, test.path)
+		}
+	}
+
 	// The token grant never widens the account: revoking the Casbin permission
 	// rejects a token that still carries the scope.
 	require.NoError(t, authz.SetUserPermissions(admin.Id, authz.PermissionsMap{authz.ResourceChannel: {authz.ActionRead: false}}))

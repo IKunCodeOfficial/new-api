@@ -124,6 +124,11 @@ func TestRechargeWooshpay_RejectsMismatchedPaymentMethod(t *testing.T) {
 func TestRechargeWooshpay_CompletesClosedOrdersOnce(t *testing.T) {
 	truncateTables(t)
 	insertUserForPaymentGuardTest(t, 103, 0)
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+	// Each order buys Amount 2 units, credited at QuotaPerUnit.
+	const orderQuota = 2 * 500000
 
 	credited := 0
 	for _, status := range []string{common.TopUpStatusPending, common.TopUpStatusExpired, common.TopUpStatusFailed} {
@@ -144,9 +149,8 @@ func TestRechargeWooshpay_CompletesClosedOrdersOnce(t *testing.T) {
 
 		require.NoError(t, RechargeWooshpay(tradeNo, "127.0.0.1", "9.99 CNY", GatewayCharge{Listed: 999, Charged: 999}, false), status)
 		assert.Equal(t, common.TopUpStatusSuccess, getTopUpStatusForPaymentGuardTest(t, tradeNo))
-		quota := getUserQuotaForPaymentGuardTest(t, 103)
-		assert.Greater(t, quota, credited, status)
-		credited = quota
+		credited += orderQuota
+		assert.Equal(t, credited, getUserQuotaForPaymentGuardTest(t, 103), status)
 
 		require.ErrorIs(t, RechargeWooshpay(tradeNo, "127.0.0.1", "9.99 CNY", GatewayCharge{Listed: 999, Charged: 999}, false), ErrTopUpStatusInvalid)
 		assert.Equal(t, credited, getUserQuotaForPaymentGuardTest(t, 103), "a completed order is not credited twice")
