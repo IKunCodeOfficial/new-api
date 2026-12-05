@@ -378,10 +378,15 @@ func RechargeWooshpay(tradeNo string, callerIp string, paymentAmount string, cha
 		// Only administrators may place test orders; a test payment for anyone
 		// else's order (the key changed after it was created, or the order was
 		// not created by the checkout) must not credit real quota, whether the
-		// webhook or an administrator completes it.
+		// webhook or an administrator completes it. On MySQL and PostgreSQL
+		// the owner's row is locked until the credit, so a concurrent role
+		// change waits for this transaction to end. SQLite takes no row lock
+		// (see lockForUpdate) and relies on its single writer instead. Every
+		// top-up completion locks its order before the user row, so the order
+		// of the two locks matches theirs.
 		if charge.Test {
 			owner := User{}
-			if err := tx.Select("role").Where("id = ?", topUp.UserId).First(&owner).Error; err != nil {
+			if err := lockForUpdate(tx).Select("role").Where("id = ?", topUp.UserId).First(&owner).Error; err != nil {
 				return err
 			}
 			if owner.Role < common.RoleAdminUser {
