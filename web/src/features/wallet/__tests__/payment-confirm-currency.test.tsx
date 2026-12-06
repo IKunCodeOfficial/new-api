@@ -34,6 +34,10 @@ import { INTERFACE_LANGUAGE_OPTIONS, toIntlLocale } from '@/i18n/languages'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { PaymentConfirmDialog } from '../components/dialogs/payment-confirm-dialog'
 import { RechargeFormCard } from '../components/recharge-form-card'
@@ -319,6 +323,8 @@ describe('wallet page: choosing a payment method', () => {
   let servedTopupInfo: TopupInfo = topupInfo
   // Quote replies the test holds back, by URL; other quotes succeed at once.
   let heldQuotes: Record<string, Promise<unknown>[]> = {}
+  // Loads (top-up info, site status) the test holds back, by URL.
+  let heldLoads: Record<string, Promise<unknown>[]> = {}
 
   function deferred<T>() {
     let resolve!: (value: T) => void
@@ -334,11 +340,22 @@ describe('wallet page: choosing a payment method', () => {
     return reply
   }
 
+  function holdLoad(url: string) {
+    const reply = deferred<unknown>()
+    ;(heldLoads[url] ??= []).push(reply.promise)
+    return reply
+  }
+
   beforeEach(() => {
     servedTopupInfo = topupInfo
     heldQuotes = {}
+    heldLoads = {}
+    // The site currency starts at its default (USD) in every test.
+    useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
     vi.spyOn(toast, 'error').mockReturnValue('shown')
     vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      const held = heldLoads[url]?.shift()
+      if (held) return held
       if (url === '/api/user/topup/info') {
         return { data: { success: true, data: servedTopupInfo } }
       }
@@ -408,6 +425,161 @@ describe('wallet page: choosing a payment method', () => {
     expect(await firstQuoteRequest()).toEqual({
       url: quoteUrls.wooshpay,
       request: { amount: 1 },
+    })
+    expect(await screen.findByText(/^CNY\s7\.30$/)).toBeVisible()
+    expect(api.post).toHaveBeenCalledTimes(1)
+  })
+
+  // A Tokens site: one WooshPay unit is 500000 tokens, the minimum is one unit.
+  const tokensTopupInfo: TopupInfo = {
+    enable_online_topup: false,
+    enable_stripe_topup: false,
+    enable_wooshpay_topup: true,
+    wooshpay_min_topup: 500000,
+    wooshpay_unit_price: 7.3,
+    pay_methods: [{ name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY }],
+    min_topup: 500000,
+    amount_options: [],
+    discount: {},
+  }
+  const tokensStatus = {
+    data: {
+      success: true,
+      data: { quota_display_type: 'TOKENS', quota_per_unit: 500000 },
+    },
+  }
+
+  it('on a Tokens site whose currency arrives after the top-up info, the minimum is quoted with WooshPay once the currency arrives', async () => {
+    servedTopupInfo = tokensTopupInfo
+    const status = holdLoad('/api/status')
+    renderWalletPage()
+    const amountField = await screen.findByPlaceholderText('Minimum 500000')
+    await waitFor(() => expect(amountField).toHaveValue(500000))
+
+    await act(async () => {
+      status.resolve(tokensStatus)
+    })
+
+    expect(await screen.findByText(/^CNY\s7\.30$/)).toBeVisible()
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(await firstQuoteRequest()).toEqual({
+      url: quoteUrls.wooshpay,
+      request: { amount: 500000 },
+    })
+  })
+
+  it('on a Tokens site whose currency arrives before the top-up info, the minimum is quoted with WooshPay exactly once', async () => {
+    servedTopupInfo = tokensTopupInfo
+    const status = holdLoad('/api/status')
+    const topup = holdLoad('/api/user/topup/info')
+    renderWalletPage()
+
+    await act(async () => {
+      status.resolve(tokensStatus)
+    })
+    await waitFor(() =>
+      expect(
+        useSystemConfigStore.getState().config.currency.quotaDisplayType
+      ).toBe('TOKENS')
+    )
+    await act(async () => {
+      topup.resolve({ data: { success: true, data: tokensTopupInfo } })
+    })
+
+    expect(await screen.findByText(/^CNY\s7\.30$/)).toBeVisible()
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(await firstQuoteRequest()).toEqual({
+      url: quoteUrls.wooshpay,
+      request: { amount: 500000 },
+    })
+  })
+
+  it('with a stored Tokens currency on a site now in USD, the minimum of 1 is quoted with WooshPay once the USD currency arrives', async () => {
+    // The Tokens currency a previous visit left in local storage.
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'TOKENS',
+        quotaPerUnit: 500000,
+      },
+    })
+    servedTopupInfo = {
+      ...tokensTopupInfo,
+      wooshpay_min_topup: 1,
+      min_topup: 1,
+    }
+    const status = holdLoad('/api/status')
+    renderWalletPage()
+    const amountField = await screen.findByPlaceholderText('Minimum 1')
+    await waitFor(() => expect(amountField).toHaveValue(1))
+
+    await act(async () => {
+      status.resolve({
+        data: { success: true, data: { quota_display_type: 'USD' } },
+      })
+    })
+
+    expect(await screen.findByText(/^CNY\s7\.30$/)).toBeVisible()
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(await firstQuoteRequest()).toEqual({
+      url: quoteUrls.wooshpay,
+      request: { amount: 1 },
+    })
+  })
+
+  describe('on a Tokens site that lists Alipay before WooshPay at the same minimum', () => {
+    const alipayFirstTopupInfo: TopupInfo = {
+      ...tokensTopupInfo,
+      enable_online_topup: true,
+      pay_methods: [
+        { name: 'Alipay', type: 'alipay' },
+        { name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY },
+      ],
+    }
+
+    // Loads the page with the currency held back, then lets it arrive.
+    async function renderWithCurrencyArrivingLast() {
+      servedTopupInfo = alipayFirstTopupInfo
+      const status = holdLoad('/api/status')
+      renderWalletPage()
+      const wooshpay = await screen.findByRole('button', { name: 'WooshPay' })
+      await waitFor(() => expect(wooshpay).toBeEnabled())
+      await firstQuoteRequest()
+      await act(async () => {
+        status.resolve(tokensStatus)
+      })
+      await waitFor(() =>
+        expect(
+          useSystemConfigStore.getState().config.currency.quotaDisplayType
+        ).toBe('TOKENS')
+      )
+      return wooshpay
+    }
+
+    it('the currency arriving after the Alipay quote asks for no further quote', async () => {
+      await renderWithCurrencyArrivingLast()
+
+      expect(api.post).toHaveBeenCalledTimes(1)
+      expect(await firstQuoteRequest()).toEqual({
+        url: quoteUrls.alipay,
+        request: { amount: 500000 },
+      })
+    })
+
+    it('choosing WooshPay after the currency arrived quotes the minimum in tokens and opens the confirm dialog ready to confirm', async () => {
+      const wooshpay = await renderWithCurrencyArrivingLast()
+
+      fireEvent.click(wooshpay)
+      const dialog = await screen.findByRole('alertdialog')
+
+      expect(api.post).toHaveBeenLastCalledWith(
+        quoteUrls.wooshpay,
+        { amount: 500000 },
+        expect.anything()
+      )
+      expect(
+        within(dialog).getByRole('button', { name: 'Confirm Payment' })
+      ).toBeEnabled()
     })
   })
 

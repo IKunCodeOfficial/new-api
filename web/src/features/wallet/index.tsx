@@ -146,6 +146,8 @@ export function Wallet(props: WalletProps) {
 
   // Initialize topup amount when topup info is loaded
   const topupAmountInitializedRef = useRef(false)
+  // The Tokens unit the page's quote was last asked with by these effects
+  const quotedTokensPerUnitRef = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (topupInfo && !topupAmountInitializedRef.current) {
       topupAmountInitializedRef.current = true
@@ -156,6 +158,7 @@ export function Wallet(props: WalletProps) {
       // Calculate initial payment amount with default payment type, which
       // accepts that amount
       const defaultPaymentType = getDefaultPaymentType(topupInfo)
+      quotedTokensPerUnitRef.current = tokensPerUnit
       calculatePaymentAmount(minTopup, defaultPaymentType, { tokensPerUnit })
     }
   }, [topupInfo, calculatePaymentAmount, tokensPerUnit])
@@ -164,6 +167,29 @@ export function Wallet(props: WalletProps) {
   const getCurrentPaymentType = useCallback(() => {
     return selectedPaymentMethod?.type || getDefaultPaymentType(topupInfo)
   }, [selectedPaymentMethod, topupInfo])
+
+  // The site currency can load after the amount was quoted. A WooshPay
+  // amount is checked against the Tokens unit, so quote it again with the
+  // unit now in effect. Changing the amount or method quotes by itself and
+  // leaves the unit as it is, which this skips.
+  useEffect(() => {
+    if (
+      !topupAmountInitializedRef.current ||
+      quotedTokensPerUnitRef.current === tokensPerUnit
+    ) {
+      return
+    }
+    quotedTokensPerUnitRef.current = tokensPerUnit
+    const paymentType = getCurrentPaymentType()
+    if (isWooshpayPayment(paymentType)) {
+      calculatePaymentAmount(topupAmount, paymentType, { tokensPerUnit })
+    }
+  }, [
+    tokensPerUnit,
+    topupAmount,
+    getCurrentPaymentType,
+    calculatePaymentAmount,
+  ])
 
   // Handle preset selection
   const handleSelectPreset = (preset: PresetAmount) => {
