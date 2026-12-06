@@ -19,7 +19,7 @@ func TestFilterPricingByUsableGroupsHidesUnusableGroups(t *testing.T) {
 	}
 	usable := map[string]string{"default": "默认分组"}
 
-	filtered := filterPricingByUsableGroups(pricing, usable, true)
+	filtered := filterPricingByUsableGroups(pricing, usable)
 	require.Len(t, filtered, 2)
 	assert.Equal(t, "m1", filtered[0].ModelName)
 	assert.Equal(t, []string{"default"}, filtered[0].EnableGroup)
@@ -36,7 +36,7 @@ func TestFilterPricingByUsableGroupsKeepsGroupsForAdmin(t *testing.T) {
 	}
 	usable := map[string]string{"default": "", "internal": ""}
 
-	filtered := filterPricingByUsableGroups(pricing, usable, false)
+	filtered := filterPricingByUsableGroups(pricing, usable)
 	require.Len(t, filtered, 1)
 	assert.Equal(t, []string{"default", "internal"}, filtered[0].EnableGroup)
 }
@@ -46,5 +46,5 @@ func TestFilterPricingByUsableGroupsDeniesAllWhenNoUsableGroup(t *testing.T) {
 		{ModelName: "m1", EnableGroup: []string{"all"}},
 	}
 
-	assert.Empty(t, filterPricingByUsableGroups(pricing, map[string]string{}, true))
+	assert.Empty(t, filterPricingByUsableGroups(pricing, map[string]string{}))
 }

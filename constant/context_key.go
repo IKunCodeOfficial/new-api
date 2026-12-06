@@ -66,6 +66,10 @@ const (
 
 	ContextKeySystemPromptOverride ContextKey = "system_prompt_override"
 
+	// ContextKeyReplyStopped (fork, ikun) marks a stream a reply check stopped: its
+	// request context is canceled although the client is still connected.
+	ContextKeyReplyStopped ContextKey = "reply_stopped"
+
 	// ContextKeyFileSourcesToCleanup stores file sources that need cleanup when request ends
 	ContextKeyFileSourcesToCleanup ContextKey = "file_sources_to_cleanup"
 

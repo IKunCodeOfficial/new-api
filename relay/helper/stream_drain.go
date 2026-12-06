@@ -3,6 +3,8 @@ package helper
 import (
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -25,8 +27,9 @@ func markStreamDrainEligible(c *gin.Context) {
 
 // clientGoneButDraining 为真表示客户端已断开、但本次流处于排空模式：
 // 继续消费上游数据以获取真实 usage，同时跳过所有对下游的写入。
+// 回复检查插件中止流时请求上下文同样被取消，但客户端并未断开：此时必须取消上游，不排空。
 func clientGoneButDraining(c *gin.Context) bool {
-	return requestContextDone(c) && c.GetBool(streamDrainEligibleKey)
+	return requestContextDone(c) && c.GetBool(streamDrainEligibleKey) && !common.GetContextKeyBool(c, constant.ContextKeyReplyStopped)
 }
 
 // ClientGoneButDraining 暴露给绕过本包写入 helper、直接 c.Render 的调用方

@@ -439,6 +439,7 @@ describe('wallet page: choosing a payment method', () => {
     wooshpay_unit_price: 7.3,
     pay_methods: [{ name: 'WooshPay', type: PAYMENT_TYPES.WOOSHPAY }],
     min_topup: 500000,
+    stripe_min_topup: 500000,
     amount_options: [],
     discount: {},
   }
