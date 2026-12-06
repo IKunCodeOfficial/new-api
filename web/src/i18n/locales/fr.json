@@ -7570,6 +7570,7 @@
     "Payment return address is not configured; set the server address in system settings": "L'adresse de retour du paiement n'est pas configurée ; renseignez l'adresse du serveur dans les paramètres système",
     "WooshPay can only be enabled once the server address in system settings is an absolute http(s) URL": "WooshPay ne peut être activé que si l'adresse du serveur dans les paramètres système est une URL http(s) absolue",
     "WooshPay is in test mode; only administrators can place test orders": "WooshPay est en mode test ; seuls les administrateurs peuvent passer des commandes de test",
+    "Top-up is unavailable because the site quota conversion setting is invalid": "La recharge est indisponible car le réglage de conversion des quotas du site est invalide",
     "WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings": "WooshPay ne peut pas renvoyer les clients vers une adresse de serveur localhost ; définissez l'adresse publique de ce site dans les paramètres système",
     "WooshPay live secret keys (sk_live_) need an https:// server address in system settings": "Les clés secrètes de production WooshPay (sk_live_) nécessitent une adresse de serveur https:// dans les paramètres système",
     "WooshPay needs a server address in system settings without credentials, a query or a fragment": "WooshPay nécessite une adresse de serveur, dans les paramètres système, sans identifiants, chaîne de requête ni fragment",

@@ -377,6 +377,7 @@ fen := payMoney.Shift(2).Round(0) // ×100，四舍五入（half away from zero�
 
 - `amount` 不小于 `getWooshpayMinTopup()`（展示单位；Tokens 模式下为 `WooshpayMinTopUp × QPU`），且 `units` 在 `[WooshpayMinTopUp, 10000]` 区间内；上限作用于购买数量，超限提示按展示单位给出。
 - Tokens 展示模式下 `amount` 必须是 `QuotaPerUnit` 的整数倍。
+- `QuotaPerUnit` 必须是正的有限值（`wooshpayQuotaPerUnitValid`）：通用设置或遗留数据可能把它留成 0、负数或 NaN，Tokens 展示要除以它，任何展示模式的入账额度都要乘它。不满足时 `wooshpayPurchasedUnits` 在做任何除法和整数倍、上下限校验之前就返回 “Top-up is unavailable because the site quota conversion setting is invalid”（七个前端语言文件都有翻译），`/amount` 与 `/pay` 都以这条失败响应结束，不建订单、不调网关、不 panic。`/amount` 记 Warn 日志 `WooshPay quote refused, QuotaPerUnit is not a positive finite number, fix it in the general settings quota_per_unit=...`，不带 `alert=`（前端每改一次金额都会请求报价）；`/pay` 记 Error 日志 `WooshPay top-up refused, QuotaPerUnit is not a positive finite number, fix it in the general settings alert=wooshpay_checkout_failed quota_per_unit=...`。两条都有中文版（`common/log_text.zh-CN.json`）。
 - 只约束实际扣款：折扣后的 `fen` 必须 `> 0`（否则 “Payment amount is too low”），并且不超过 `99,999,999` 分（即 999,999.99 元；WooshPay PaymentIntent 的 amount 最多 8 位，`setting.WooshpayMaxMinorAmount`），否则 `/amount` 和 `/pay` 都返回 “Payment amount is too high”。未折扣的标价（`listed`）不参与校验：例如单价 160,000 元、购买 100 个单位时标价是 1,600,000,000 分，超出 8 位，但 0.05 的预设折扣后实扣 80,000,000 分，订单照常创建，metadata 里不写 `new_api_amount_listed`。
 - 调用 `rejectInvalidCreditedQuota(c, uid, getWooshpayCreditedQuota(units))`（`units × QPU`，不含分组倍率），提前挡住会让钱包溢出的订单。
 - `units` 在一次请求里只换算一次：`wooshpayPurchasedUnits(amount)` 读一次额度展示模式和 `QuotaPerUnit`，做上面的整数倍和上下限校验并返回 `units`；`/amount` 和 `/pay` 的钱包容量校验、计价（`getWooshpayPayMoney(amount, units, ...)`，折扣仍按 `amount` 查）和写订单都复用这个值。这样请求进行中管理员切换展示模式或改 `QuotaPerUnit`，也不会出现按 1 个单位计价、却存成 500000 个单位的订单。
@@ -521,7 +522,7 @@ func WooshpayWebhook(c *gin.Context) {
 
 ### 6.6 充值信息接口：`controller/topup.go`
 
-- `GetTopUpInfo`：先复制全局 `PayMethods`（`slices.Clone`，避免追加时写进全局切片的底层数组）。`wooshpayTopUpUnavailable(currentWooshpayAccount(), role) == nil` 且能读到用户分组时，`pay_methods` 里没有 wooshpay 就追加 `{"name":"WooshPay","type":"wooshpay","color":"#1F6FEB","min_topup":getWooshpayMinTopup()}`；否则（未启用、配置不完整、测试密钥下的非管理员、读分组失败）把 `PayMethods` 里配置的 `type == "wooshpay"` 项也删掉，`enable_wooshpay_topup` 为 false。读分组失败只记 Warn 并隐藏 WooshPay，不让整个接口失败。
+- `GetTopUpInfo`：先复制全局 `PayMethods`（`slices.Clone`，避免追加时写进全局切片的底层数组）。`wooshpayTopUpUnavailable(currentWooshpayAccount(), role) == nil` 且能读到用户分组时，`pay_methods` 里没有 wooshpay 就追加 `{"name":"WooshPay","type":"wooshpay","color":"#1F6FEB","min_topup":getWooshpayMinTopup()}`；否则（未启用、配置不完整、测试密钥下的非管理员、读分组失败）把 `PayMethods` 里配置的 `type == "wooshpay"` 项也删掉，`enable_wooshpay_topup` 为 false。读分组失败只记 Warn 并隐藏 WooshPay，不让整个接口失败。`QuotaPerUnit` 不是正的有限值（见 §6.1）时同样隐藏：记 Warn `WooshPay hidden from the top-up info, QuotaPerUnit is not a positive finite number, fix it in the general settings quota_per_unit=...`，`enable_wooshpay_topup` 为 false，`pay_methods` 里没有 wooshpay，`wooshpay_unit_price` 为 0，前端不会拿到换算率无效时算出的最低额。
 - 同时返回 `enable_wooshpay_topup`、`wooshpay_min_topup`，以及按当前用户计算的 `wooshpay_unit_price`（人民币单价 × 用户的充值分组倍率），供预设金额卡片计价和显示。不返回币种和小数位：前端固定按 CNY、2 位小数显示。`/api/status` 不再返回 WooshPay 价格。
 - 易支付下单（`RequestEpay`、订阅易支付）拒绝 `stripe`、`creem`、`waffo`、`waffo_pancake`、`wooshpay`、`balance` 这些有独立收银流程的类型，即使它们出现在 `PayMethods` 里。
 
@@ -569,7 +570,7 @@ selfRoute.POST("/wooshpay/amount", controller.RequestWooshpayAmount)
 |---|---|
 | `features/wallet/api.ts` | `calculateWooshpayAmount` → `/api/user/wooshpay/amount`；`requestWooshpayPayment` → `/api/user/wooshpay/pay` |
 | `hooks/use-payment.ts` | calculators 映射加 `wooshpay`；`processPayment` 拿到 `pay_link` 后与 Waffo Pancake 一样在当前页跳转（`window.location.href`），避免 await 之后 `window.open` 被拦截；Stripe 仍新窗口打开 |
-| `lib/payment.ts` | `isWooshpayPayment`；默认类型取 `pay_methods` 第一项（WooshPay 启用时服务端一定把它列进 `pay_methods`，所以 `getDefaultPaymentType` 不需要 WooshPay 分支）；最低充值的推导（WooshPay 排在 Waffo、Waffo Pancake 之后，不抬高其他方式的最低充值；WooshPay 按钮自身的最低值来自 `pay_methods[].min_topup`）；`getWooshpayPresetPricing`：WooshPay 是已选的支付方式，或未选择时的默认方式（`pay_methods` 第一项）时，预设金额卡片按充值信息里的 `wooshpay_unit_price`（已含分组倍率）计价、按 CNY 2 位小数显示（`formatCnyAmount`）；`getWooshpayAmountError`：超过 10000 个单位、Tokens 展示下不是 `QuotaPerUnit` 整数倍时在前端直接提示（与后端同一文案） |
+| `lib/payment.ts` | `isWooshpayPayment`；`getPaymentMethodMinTopup`：每个支付方式按自己的最低额判断，Stripe、WooshPay、Waffo Pancake 取充值信息里各自网关的最低额（`stripe_min_topup`、`wooshpay_min_topup`、`waffo_pancake_min_topup`），易支付类取公共最低额（`getMinTopupAmount`），条目自身的 `pay_methods[].min_topup` 只会把门槛抬高，所以 WooshPay 的最低额不会抬高其他方式的门槛；`getLowestPayMethodMinTopup`：各支付方式最低额中的最小值（没有任何方式时回退公共最低额），金额输入框的下限、提示和初始金额都取它；`getDefaultPaymentType`：未选支付方式时用来报价的类型，是第一个能接受该最小金额的方式，不再固定是 `pay_methods` 第一项（第一项自己的最低额就是最小值时它就是默认类型，所有方式最低额相同只是其中一种情况；WooshPay 启用时服务端一定把它列进 `pay_methods`，所以不需要 WooshPay 分支）；`getWooshpayPresetPricing`：WooshPay 是已选的支付方式，或未选择时的默认支付类型（`getDefaultPaymentType`）时，预设金额卡片按充值信息里的 `wooshpay_unit_price`（已含分组倍率）计价、按 CNY 2 位小数显示（`formatCnyAmount`）；`getWooshpayAmountError`：超过 10000 个单位、Tokens 展示下不是 `QuotaPerUnit` 整数倍时在前端直接提示（与后端同一文案） |
 | `hooks/use-payment.ts` | `/amount` 失败时不再当作 0：WooshPay 提示错误且不打开确认框；确认框和金额栏把 `/amount` 返回的金额按 CNY 2 位小数显示 |
 | `hooks/use-topup-info.ts`、`types.ts` | `enable_wooshpay_topup`、`wooshpay_min_topup` |
 | `constants.ts` | `PAYMENT_TYPES` 加 `WOOSHPAY` 和颜色 |
@@ -599,7 +600,8 @@ selfRoute.POST("/wooshpay/amount", controller.RequestWooshpayAmount)
 | `TestRequestWooshpayPayCreatesOrderBeforeSession` | 同上 | 建会话时 pending 订单已存在，Idempotency-Key 是订单号；建会话失败或 `pay_link` 不是 `https://*.wooshpay.com` 时订单置 `failed`；返回地址由 `ServerAddress` 拼成，`ServerAddress` 不合格（非绝对地址、localhost、live 密钥配 http、带用户信息 / 查询串 / fragment）时拒绝且不建订单；带路径前缀的 `ServerAddress` 拼出的返回地址保留前缀；8 位金额上限只约束实扣 |
 | `TestRequestWooshpayPayRefusesTestOrderBeforeAddressDiagnosis` | 同上 | 测试密钥下非管理员先得到测试模式提示，拿不到服务器地址提示，也不记地址 Error；管理员得到地址提示 |
 | `TestWooshpayTestPaymentCreditsOnlyAdministratorOrders` | 同上 | 测试模式付款只给管理员的订单入账：管理员凭 PaymentIntent 补单时，非管理员订单返回可翻译的拒绝提示、不入账，管理员订单照常补单；Webhook 对非管理员订单返回 200 不入账，英文和 zh-CN 日志都带 `alert=wooshpay_test_payment_refused`，不带 `alert=wooshpay_paid_not_credited` |
-| `TestWooshpayCheckoutFailureLogsAlertMarker` | 同上 | 建收银台失败、返回地址无法生成的 Error 在英文和 `zh-CN` 日志里都带 `alert=wooshpay_checkout_failed` |
+| `TestWooshpayCheckoutFailureLogsAlertMarker` | 同上 | 建收银台失败、返回地址无法生成、`QuotaPerUnit` 无效时 `/pay` 的 Error 在英文和 `zh-CN` 日志里都带 `alert=wooshpay_checkout_failed`；`QuotaPerUnit` 无效时 `/amount` 的是不带 `alert=` 的 Warn |
+| `TestWooshpayTokensDisplayOrderCreditsRequestedTokens`（其中的 `QuotaPerUnit` 无效部分） | 同上 | `QuotaPerUnit` 为 0、负数、NaN、±Inf 时，Tokens 与 USD 展示下 `/amount`、`/pay` 都返回 “Top-up is unavailable because the site quota conversion setting is invalid”，不 panic、不建订单、不调网关；充值信息里 `enable_wooshpay_topup` 为 false、`pay_methods` 没有 wooshpay |
 | `TestRequestWooshpayPayOnDisabledSiteLogsNoAddressError` | 同上 | WooshPay 没打开的站点 `/pay` 返回 “WooshPay payment is not enabled”，不记 `ServerAddress` 的 Error |
 | `TestWooshpayTestModeIsAdminOnly` | 同上 | 测试密钥下非管理员 `/amount`、`/pay` 被拒、充值信息里不显示 WooshPay（包括 `PayMethods` 里配置的项）；管理员可以下单；`GetOptions` 只返回派生的 `WooshpayTestMode`，不回显密钥和库里的同名行；`WooshpayTestMode` 不能被任何保存接口写入 |
 | `TestWooshpayTopUpInfoPricesForTheUser` | 同上 | `wooshpay_unit_price` = 单价 × 用户充值分组倍率；追加 WooshPay 不写入全局 `PayMethods` |
@@ -628,9 +630,9 @@ selfRoute.POST("/wooshpay/amount", controller.RequestWooshpayAmount)
 
 | 文件 | 内容 |
 |---|---|
-| `features/wallet/lib/payment.test.ts` | 默认类型、最低充值、预设卡片计价、前端金额校验 |
+| `features/wallet/lib/payment.test.ts` | 各支付方式的最低额、最低额中的最小值、默认支付类型（第一个能接受最小金额的方式）、预设卡片计价、前端金额校验 |
 | `features/wallet/hooks/use-payment.test.ts` | `/amount` 走 WooshPay 计算器、被拒时不当作 0、CNY 标记、当前页跳转 |
-| `features/wallet/__tests__/payment-confirm-currency.test.tsx` | 确认框、预设卡片、金额栏按 CNY 显示 |
+| `features/wallet/__tests__/payment-confirm-currency.test.tsx` | 确认框、预设卡片、金额栏按 CNY 显示；充值信息与站点币制配置两种到达顺序下，Tokens 站点的首次 WooshPay 报价；币制配置变化后重新报价 |
 | `features/wallet/__tests__/billing-history-complete.test.tsx` | WooshPay 订单（`pending`/`expired`/`failed`）补单必须填 PaymentIntent ID |
 | `features/system-settings/integrations/__tests__/payment-settings-wooshpay.test.tsx` | 没有币种项；一次请求保存全部改动；保存失败不影响 Waffo Pancake；测试密钥警告；每个不可用机器码的警告 |
 
@@ -691,7 +693,7 @@ TEST_MANAGE_USER_DIALECT=postgres TEST_POSTGRES_DSN='postgres://postgres:rebate@
 
 - `alert=wooshpay_paid_not_credited`：钱可能已经到账但没有入账，需要人工处理。这个标记不翻译，在英文日志和 `DEFAULT_LANGUAGE=zh-CN` 的中文日志里位置相同（紧跟在说明文字之后），按它做关键字告警即可。出现在：PaymentIntent 已成功但与订单不一致（`mismatch=` 字段说明哪一项）；已成功但没有金额（会重投，持续出现才需处理）；订单无法完成（订单不存在、渠道不符、实收与订单金额不符、额度超限、用户已删除，见 `error=`）。测试付款给非管理员订单的情况改记 `alert=wooshpay_test_payment_refused`（见下）。
 - `alert=wooshpay_test_payment_refused`：Webhook 收到测试模式（`livemode=false`）的付款，但订单的用户不是管理员，不入账，返回 200。测试付款没有真实资金，所以不算“已付款未入账”，不带 `alert=wooshpay_paid_not_credited`。Warn 日志：`WooshPay test payment for an order of a non-administrator refused, not credited alert=wooshpay_test_payment_refused trade_no=... payment_intent=... user_id=... client_ip=...`，标记同样不翻译，英文和中文日志里位置相同。一般是订单创建后才换成测试密钥，或测试环境的事件投递到了生产站点；确需补偿时直接调整该用户额度。
-- `alert=wooshpay_checkout_failed`：顾客点了 WooshPay 但收银台没建成，钱没有付出去，但 WooshPay 实际上无法使用。同样不翻译，英文和中文日志里位置相同。出现在三处：`WooshPay failed to create Checkout Session alert=wooshpay_checkout_failed ...`（WooshPay 接口返回错误，`error=` 里有 `type`、`code`，例如账号未开通 CNY）；`WooshPay Checkout Session has no valid payment URL alert=wooshpay_checkout_failed ...`（会话的 `url` 不是 `https://*.wooshpay.com`）——这两处对应的订单已置为 `failed`；`WooshPay checkout refused, the return URL cannot be built, set the server address in system settings alert=wooshpay_checkout_failed ...`（`ServerAddress` 不合格，只有管理员或正式密钥下的用户会触发）。持续出现时检查 WooshPay 账号和系统设置；后台 WooshPay 页的不可用警告也会说明配置上的原因。
+- `alert=wooshpay_checkout_failed`：顾客点了 WooshPay 但收银台没建成，钱没有付出去，但 WooshPay 实际上无法使用。同样不翻译，英文和中文日志里位置相同。出现在四处：`WooshPay failed to create Checkout Session alert=wooshpay_checkout_failed ...`（WooshPay 接口返回错误，`error=` 里有 `type`、`code`，例如账号未开通 CNY）；`WooshPay Checkout Session has no valid payment URL alert=wooshpay_checkout_failed ...`（会话的 `url` 不是 `https://*.wooshpay.com`）——这两处对应的订单已置为 `failed`；`WooshPay checkout refused, the return URL cannot be built, set the server address in system settings alert=wooshpay_checkout_failed ...`（`ServerAddress` 不合格，只有管理员或正式密钥下的用户会触发）；`WooshPay top-up refused, QuotaPerUnit is not a positive finite number, fix it in the general settings alert=wooshpay_checkout_failed quota_per_unit=...`（`/pay` 在 `QuotaPerUnit` 为 0、负数或非有限值时拒绝，到通用设置里修正；`/amount` 报价同样的情形只记不带 `alert=` 的 Warn，充值信息会隐藏 WooshPay）。持续出现时检查 WooshPay 账号和系统设置；后台 WooshPay 页的不可用警告也会说明配置上的原因。
 - 持续出现的重投错误：`WooshPay failed to retrieve PaymentIntent`（回查失败）、`WooshPay top-up processing failed`（入账时数据库故障）、`WooshPay PaymentIntent is not conclusively paid yet`、`WooshPay failed to expire top-up order`。偶发可以忽略，同一 `trade_no` / `payment_intent` 持续出现说明 WooshPay 一直在重投却无法完成。
 - `alert=wooshpay_webhook_rejected`：WooshPay 的回调被拒绝，付款可能一直不入账。同样不翻译，英文和中文日志里都紧跟在说明文字之后。出现在两处：
   - `WooshPay webhook rejected alert=wooshpay_webhook_rejected reason=webhook_disabled path=...`：WooshPay 配置不完整（或未确认支付合规）时收到了回调，返回 403，已打开的收银台付款会一直重投直到 72 小时后放弃。注意关掉 WooshPay 开关**不会**导致拒收，开关只管新充值。`path` 只记 `URL.Path`（不含查询串），最多 256 字节。

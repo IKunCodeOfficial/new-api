@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -157,6 +158,11 @@ func RequestWooshpayAmount(c *gin.Context) {
 	}
 	purchasedUnits, err := wooshpayPurchasedUnits(req.Amount)
 	if err != nil {
+		// A quote is requested on every change of the amount, so this is a
+		// warning without the alert of a checkout that was not created.
+		if errors.Is(err, errWooshpayQuotaPerUnitInvalid) {
+			logger.LogWarn(c.Request.Context(), common.LogText("WooshPay quote refused, QuotaPerUnit is not a positive finite number, fix it in the general settings quota_per_unit=%v", common.QuotaPerUnit))
+		}
 		paymentError(c, err)
 		return
 	}
@@ -220,6 +226,9 @@ func RequestWooshpayPay(c *gin.Context) {
 	// and the order all use them.
 	purchasedUnits, err := wooshpayPurchasedUnits(req.Amount)
 	if err != nil {
+		if errors.Is(err, errWooshpayQuotaPerUnitInvalid) {
+			logger.LogError(c.Request.Context(), common.LogText("WooshPay top-up refused, QuotaPerUnit is not a positive finite number, fix it in the general settings alert=wooshpay_checkout_failed quota_per_unit=%v", common.QuotaPerUnit))
+		}
 		paymentError(c, err)
 		return
 	}
@@ -813,6 +822,17 @@ func wooshpayRequest(ctx context.Context, account wooshpayAccount, method string
 	return common.Unmarshal(respBody, out)
 }
 
+// errWooshpayQuotaPerUnitInvalid is why no amount can be converted or
+// credited while QuotaPerUnit is not a positive finite number.
+var errWooshpayQuotaPerUnitInvalid = common.NewMessage("Top-up is unavailable because the site quota conversion setting is invalid")
+
+// wooshpayQuotaPerUnitValid reports whether QuotaPerUnit, which the general
+// settings and legacy data can leave at zero, negative or not a number, is a
+// positive finite number the top-up can be converted with.
+func wooshpayQuotaPerUnitValid() bool {
+	return common.QuotaPerUnit > 0 && !math.IsInf(common.QuotaPerUnit, 0)
+}
+
 // wooshpayPurchasedUnits converts the requested amount, which is in display
 // units (tokens with the Tokens quota display), into the whole currency units
 // the order buys and credits, or returns why it cannot be bought. The quota
@@ -821,9 +841,14 @@ func wooshpayRequest(ctx context.Context, account wooshpayAccount, method string
 // runs cannot price one quantity and store another.
 func wooshpayPurchasedUnits(amount int64) (int64, error) {
 	tokensDisplay := operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens
+	// Every amount is credited at QuotaPerUnit, and a Tokens amount is divided
+	// by it; a setting that is not a positive finite number is refused first.
+	if !wooshpayQuotaPerUnitValid() {
+		return 0, errWooshpayQuotaPerUnitInvalid
+	}
 	quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 	// Tokens buy whole units only; a remainder would be paid for nothing.
-	if tokensDisplay && quotaPerUnit.IsPositive() && !decimal.NewFromInt(amount).Mod(quotaPerUnit).IsZero() {
+	if tokensDisplay && !decimal.NewFromInt(amount).Mod(quotaPerUnit).IsZero() {
 		return 0, common.NewMessage("With the Tokens display the top-up amount must be a multiple of {{unit}} tokens", map[string]any{"unit": quotaPerUnit.String()})
 	}
 	units := amount
@@ -886,9 +911,14 @@ func wooshpayFen(yuan decimal.Decimal) (int64, error) {
 }
 
 // getWooshpayMinTopup is the minimum top-up in display units: tokens with the
-// Tokens quota display.
+// Tokens quota display. It is only meaningful while QuotaPerUnit is valid
+// (wooshpayQuotaPerUnitValid); the top-up info does not offer WooshPay
+// otherwise, and the plain unit count is returned so that it never panics.
 func getWooshpayMinTopup() int64 {
 	tokensDisplay := operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens
+	if !wooshpayQuotaPerUnitValid() {
+		return int64(setting.WooshpayMinTopUp)
+	}
 	return wooshpayMinTopupInDisplay(setting.WooshpayMinTopUp, tokensDisplay, decimal.NewFromFloat(common.QuotaPerUnit))
 }
 

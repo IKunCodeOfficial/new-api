@@ -7570,6 +7570,7 @@
     "Payment return address is not configured; set the server address in system settings": "Chưa cấu hình địa chỉ quay lại sau thanh toán; hãy đặt địa chỉ máy chủ trong cài đặt hệ thống",
     "WooshPay can only be enabled once the server address in system settings is an absolute http(s) URL": "Chỉ có thể bật WooshPay khi địa chỉ máy chủ trong cài đặt hệ thống là URL http(s) tuyệt đối",
     "WooshPay is in test mode; only administrators can place test orders": "WooshPay đang ở chế độ thử nghiệm; chỉ quản trị viên mới có thể tạo đơn thử nghiệm",
+    "Top-up is unavailable because the site quota conversion setting is invalid": "Tạm thời không thể nạp tiền vì cài đặt quy đổi hạn mức của trang không hợp lệ",
     "WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings": "WooshPay không thể đưa khách hàng quay lại địa chỉ máy chủ localhost; hãy đặt địa chỉ công khai của trang trong cài đặt hệ thống",
     "WooshPay live secret keys (sk_live_) need an https:// server address in system settings": "Khóa bí mật thật của WooshPay (sk_live_) cần địa chỉ máy chủ https:// trong cài đặt hệ thống",
     "WooshPay needs a server address in system settings without credentials, a query or a fragment": "WooshPay cần địa chỉ máy chủ trong cài đặt hệ thống không chứa thông tin đăng nhập, chuỗi truy vấn hay phân đoạn (#)",

@@ -7570,6 +7570,7 @@
     "Payment return address is not configured; set the server address in system settings": "Адрес возврата после оплаты не настроен; укажите адрес сервера в системных настройках",
     "WooshPay can only be enabled once the server address in system settings is an absolute http(s) URL": "WooshPay можно включить, только если адрес сервера в системных настройках является абсолютным URL http(s)",
     "WooshPay is in test mode; only administrators can place test orders": "WooshPay работает в тестовом режиме; тестовые заказы могут создавать только администраторы",
+    "Top-up is unavailable because the site quota conversion setting is invalid": "Пополнение недоступно: настройка пересчёта квоты сайта недействительна",
     "WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings": "WooshPay не может возвращать клиентов на адрес сервера localhost; укажите публичный адрес сайта в системных настройках",
     "WooshPay live secret keys (sk_live_) need an https:// server address in system settings": "Для боевых секретных ключей WooshPay (sk_live_) нужен адрес сервера https:// в системных настройках",
     "WooshPay needs a server address in system settings without credentials, a query or a fragment": "WooshPay требует адрес сервера в системных настройках без учётных данных, строки запроса и фрагмента",

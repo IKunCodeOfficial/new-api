@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -438,6 +439,36 @@ func TestWooshpayTokensDisplayOrderCreditsRequestedTokens(t *testing.T) {
 		assert.Equal(t, notWholeUnits, out["data"])
 	}
 	var orders int64
+	require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&orders).Error)
+	assert.Zero(t, orders)
+
+	// A QuotaPerUnit that is not a positive finite number cannot convert or
+	// credit an amount in either display: both endpoints refuse the request
+	// with the same message instead of dividing by it, create no order and do
+	// not reach the gateway, and the top-up info does not offer WooshPay.
+	for _, display := range []string{operation_setting.QuotaDisplayTypeTokens, operation_setting.QuotaDisplayTypeUSD} {
+		operation_setting.GetGeneralSetting().QuotaDisplayType = display
+		for _, invalid := range []float64{0, -500000, math.NaN(), math.Inf(1), math.Inf(-1)} {
+			common.QuotaPerUnit = invalid
+			for _, handler := range []gin.HandlerFunc{RequestWooshpayAmount, RequestWooshpayPay} {
+				assert.NotPanics(t, func() {
+					out := postJSON(t, handler, http.MethodPost, "/api/user/wooshpay/pay", `{"amount":1000000,"payment_method":"wooshpay"}`, userID)
+					assert.Equal(t, "error", out["message"], "display %v, QuotaPerUnit %v", display, invalid)
+					assert.Equal(t, errWooshpayQuotaPerUnitInvalid.Error(), out["data"], "display %v, QuotaPerUnit %v", display, invalid)
+				})
+			}
+			var info map[string]any
+			assert.NotPanics(t, func() {
+				info = postJSON(t, GetTopUpInfo, http.MethodGet, "/api/user/topup/info", "", userID)["data"].(map[string]any)
+			})
+			assert.Equal(t, false, info["enable_wooshpay_topup"], "display %v, QuotaPerUnit %v", display, invalid)
+			assert.NotContains(t, fmt.Sprint(info["pay_methods"]), model.PaymentMethodWooshpay)
+			assert.EqualValues(t, 0, info["wooshpay_unit_price"])
+		}
+	}
+	common.QuotaPerUnit = 500000
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+	assert.Nil(t, sessionBody, "the gateway was not called")
 	require.NoError(t, model.DB.Model(&model.TopUp{}).Count(&orders).Error)
 	assert.Zero(t, orders)
 
@@ -1397,14 +1428,20 @@ func TestWooshpayCheckoutFailureLogsAlertMarker(t *testing.T) {
 	t.Cleanup(func() { common.SetLogLanguage("") })
 	userID := createRebateTestUser(t, 0, common.RoleCommonUser)
 	cases := []struct {
-		language string
-		gateway  string
-		address  string
+		language          string
+		gateway           string
+		address           string
+		quotaPerUnitPay   string
+		quotaPerUnitQuote string
 	}{
 		{"en", "WooshPay failed to create Checkout Session alert=wooshpay_checkout_failed user_id=",
-			"WooshPay checkout refused, the return URL cannot be built, set the server address in system settings alert=wooshpay_checkout_failed error="},
+			"WooshPay checkout refused, the return URL cannot be built, set the server address in system settings alert=wooshpay_checkout_failed error=",
+			"WooshPay top-up refused, QuotaPerUnit is not a positive finite number, fix it in the general settings alert=wooshpay_checkout_failed quota_per_unit=",
+			"WooshPay quote refused, QuotaPerUnit is not a positive finite number, fix it in the general settings quota_per_unit="},
 		{"zh-CN", "WooshPay 创建 Checkout Session 失败 alert=wooshpay_checkout_failed user_id=",
-			"WooshPay 拒绝创建收银台，无法生成返回地址，请在系统设置中填写服务器地址 alert=wooshpay_checkout_failed error="},
+			"WooshPay 拒绝创建收银台，无法生成返回地址，请在系统设置中填写服务器地址 alert=wooshpay_checkout_failed error=",
+			"WooshPay 拒绝充值，QuotaPerUnit 不是正的有限数，请在通用设置中修正 alert=wooshpay_checkout_failed quota_per_unit=",
+			"WooshPay 拒绝报价，QuotaPerUnit 不是正的有限数，请在通用设置中修正 quota_per_unit="},
 	}
 	for _, tc := range cases {
 		t.Run(tc.language, func(t *testing.T) {
@@ -1419,6 +1456,22 @@ func TestWooshpayCheckoutFailureLogsAlertMarker(t *testing.T) {
 			out = requestWooshpayAs(t, RequestWooshpayPay, `{"amount":2,"payment_method":"wooshpay"}`, userID, common.RoleCommonUser)
 			assert.Equal(t, "Payment return address is not configured; set the server address in system settings", out["data"])
 			assert.Contains(t, logs.String(), tc.address)
+
+			// An unusable QuotaPerUnit stops a checkout from being created, which
+			// is alerted; a quote is only a warning, as it is asked for on
+			// every change of the amount.
+			system_setting.ServerAddress = "https://example.com/"
+			common.QuotaPerUnit = 0
+			t.Cleanup(func() { common.QuotaPerUnit = 500000 })
+			out = requestWooshpayAs(t, RequestWooshpayPay, `{"amount":2,"payment_method":"wooshpay"}`, userID, common.RoleCommonUser)
+			assert.Equal(t, errWooshpayQuotaPerUnitInvalid.Error(), out["data"])
+			assert.Contains(t, logs.String(), tc.quotaPerUnitPay)
+			assert.NotContains(t, logs.String(), tc.quotaPerUnitQuote, "the quote has not been asked for yet")
+			out = requestWooshpayAs(t, RequestWooshpayAmount, `{"amount":2,"payment_method":"wooshpay"}`, userID, common.RoleCommonUser)
+			assert.Equal(t, errWooshpayQuotaPerUnitInvalid.Error(), out["data"])
+			quoteLine := logs.String()[strings.Index(logs.String(), tc.quotaPerUnitQuote):]
+			assert.NotContains(t, strings.SplitN(quoteLine, "\n", 2)[0], "alert=")
+			common.QuotaPerUnit = 500000
 		})
 	}
 }

@@ -104,6 +104,10 @@ func GetTopUpInfo(c *gin.Context) {
 	// It is priced by this server, so the preset cards need the price this
 	// user pays: the unit price scaled by the user's top-up group ratio.
 	enableWooshpay := wooshpayTopUpUnavailable(currentWooshpayAccount(), c.GetInt("role")) == nil
+	if enableWooshpay && !wooshpayQuotaPerUnitValid() {
+		logger.LogWarn(c.Request.Context(), common.LogText("WooshPay hidden from the top-up info, QuotaPerUnit is not a positive finite number, fix it in the general settings quota_per_unit=%v", common.QuotaPerUnit))
+		enableWooshpay = false
+	}
 	var wooshpayUnitPrice float64
 	if enableWooshpay {
 		group, err := model.GetUserGroup(c.GetInt("id"), true)

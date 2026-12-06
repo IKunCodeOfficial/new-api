@@ -7570,6 +7570,7 @@
     "Payment return address is not configured; set the server address in system settings": "支払い後の戻り先アドレスが設定されていません。システム設定でサーバーアドレスを設定してください",
     "WooshPay can only be enabled once the server address in system settings is an absolute http(s) URL": "システム設定のサーバーアドレスが完全な http(s) URL の場合のみ WooshPay を有効にできます",
     "WooshPay is in test mode; only administrators can place test orders": "WooshPay はテストモードです。テスト注文を作成できるのは管理者のみです",
+    "Top-up is unavailable because the site quota conversion setting is invalid": "サイトのクォータ換算設定が無効なため、現在チャージできません",
     "WooshPay cannot return customers to a localhost server address; set the public address of this site in system settings": "WooshPay は顧客を localhost のサーバーアドレスに戻せません。システム設定でこのサイトの公開アドレスを設定してください",
     "WooshPay live secret keys (sk_live_) need an https:// server address in system settings": "WooshPay の本番シークレットキー（sk_live_）には、システム設定で https:// のサーバーアドレスが必要です",
     "WooshPay needs a server address in system settings without credentials, a query or a fragment": "WooshPay には、認証情報・クエリ・フラグメントを含まないサーバーアドレスをシステム設定で設定する必要があります",
