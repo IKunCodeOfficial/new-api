@@ -78,6 +78,18 @@ func VerifyCodeWithKey(key string, code string, purpose string) bool {
 // ConsumeCodeWithKey atomically verifies and removes a single-use code so
 // concurrent requests cannot replay the same token.
 func ConsumeCodeWithKey(key string, code string, purpose string) bool {
+	if RedisEnabled {
+		consumed, found, err := redisConsumeCode(key, code, purpose)
+		if err == nil {
+			if found {
+				return consumed
+			}
+			// Not in Redis: fall through to the in-memory store, which may
+			// hold codes registered while Redis was unavailable.
+		} else {
+			SysError("failed to consume verification code from Redis, falling back to memory: " + err.Error())
+		}
+	}
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
 	mapKey := purpose + key

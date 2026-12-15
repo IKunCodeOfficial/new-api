@@ -2,6 +2,8 @@ package controller
 
 import (
 	"errors"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -262,12 +264,14 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	previousDB, previousRedis, previousServerAddress, previousValidMinutes := model.DB, common.RedisEnabled, system_setting.ServerAddress, common.VerificationValidMinutes
 	model.DB, common.RedisEnabled, system_setting.ServerAddress = db, false, "https://gateway.example"
 	t.Cleanup(func() {
+		// Clear the codes while Redis is still off; restoring it first would
+		// reach a Redis client this test never configured.
+		common.DeleteKey("victim+tag@example.com", common.PasswordResetPurpose)
+		common.DeleteKey("victim+tag@exámple.com", common.PasswordResetPurpose)
 		model.DB = previousDB
 		common.RedisEnabled = previousRedis
 		system_setting.ServerAddress = previousServerAddress
 		common.VerificationValidMinutes = previousValidMinutes
-		common.DeleteKey("victim+tag@example.com", common.PasswordResetPurpose)
-		common.DeleteKey("victim+tag@exámple.com", common.PasswordResetPurpose)
 	})
 
 	originalHash, err := common.HashAccountPassword("OriginalPass123!")
@@ -404,4 +408,60 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"expired-token-value"}`))
 	ResetPassword(ctx)
 	assert.Contains(t, resp.Body.String(), `"success":false`)
+}
+
+// With Redis enabled the reset code exists only in Redis, so the link must be
+// redeemable there (on any node) and only once.
+func TestPasswordResetLinkWorksWithRedis(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}))
+	server := miniredis.RunT(t)
+	previousDB, previousRedis, previousRDB, previousServerAddress := model.DB, common.RedisEnabled, common.RDB, system_setting.ServerAddress
+	model.DB, common.RedisEnabled, system_setting.ServerAddress = db, true, "https://gateway.example"
+	common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() {
+		_ = common.RDB.Close()
+		model.DB, common.RedisEnabled, common.RDB, system_setting.ServerAddress = previousDB, previousRedis, previousRDB, previousServerAddress
+	})
+	originalHash, err := common.HashAccountPassword("OriginalPass123!")
+	require.NoError(t, err)
+	user := model.User{Username: "redis-reset", Password: originalHash, Email: "redis-reset@example.com", AffCode: "rr1", Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(&user).Error)
+
+	var html string
+	configureEmailDelivery(t, map[string]string{"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "sender@example.com"})
+	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
+		var body struct {
+			HTML string `json:"html"`
+		}
+		require.NoError(t, common.DecodeJson(request.Body, &body))
+		html = body.HTML
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"email-1"}`)), Header: make(http.Header)}, nil
+	})
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape(user.Email), nil)
+	SendPasswordResetEmail(ctx)
+	matches := regexp.MustCompile(`token=([0-9a-f]+)`).FindStringSubmatch(html)
+	require.Len(t, matches, 2)
+	require.True(t, server.Exists("verification:"+common.PasswordResetPurpose+":"+user.Email))
+
+	redeem := func() bool {
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"`+user.Email+`","token":"`+matches[1]+`"}`))
+		ResetPassword(c)
+		var result struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		return result.Success
+	}
+	assert.True(t, redeem())
+	assert.False(t, redeem(), "the link is single use")
+	var updated model.User
+	require.NoError(t, db.First(&updated, user.Id).Error)
+	assert.False(t, common.ValidatePasswordAndHash("OriginalPass123!", updated.Password))
+	assert.False(t, updated.PasswordChangeRequired())
 }

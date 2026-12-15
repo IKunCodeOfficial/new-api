@@ -95,3 +95,33 @@ func TestVerificationFallsBackToMemoryWhenRedisUnavailable(t *testing.T) {
 	assert.True(t, VerifyCodeWithKey("user@example.com", "123456", EmailVerificationPurpose))
 	assert.False(t, VerifyCodeWithKey("user@example.com", "999999", EmailVerificationPurpose))
 }
+
+// A password reset link is consumed on whichever node handles it; with Redis
+// enabled the code lives only in Redis, so consumption must use Redis.
+func TestConsumeCodeUsesRedisOnceAcrossNodes(t *testing.T) {
+	redisServer := useVerificationMiniRedis(t)
+	clearVerificationMemoryStore()
+	t.Cleanup(clearVerificationMemoryStore)
+
+	RegisterVerificationCodeWithKey("user@example.com", "reset-token", PasswordResetPurpose)
+	clearVerificationMemoryStore()
+
+	assert.False(t, ConsumeCodeWithKey("user@example.com", "wrong-token", PasswordResetPurpose))
+	assert.True(t, redisServer.Exists(redisVerificationKey("user@example.com", PasswordResetPurpose)), "a wrong token must not burn the code")
+	assert.True(t, ConsumeCodeWithKey("user@example.com", "reset-token", PasswordResetPurpose))
+	assert.False(t, ConsumeCodeWithKey("user@example.com", "reset-token", PasswordResetPurpose), "the code is single use")
+	assert.False(t, redisServer.Exists(redisVerificationKey("user@example.com", PasswordResetPurpose)))
+}
+
+// Codes stored in memory while Redis was unavailable stay usable once.
+func TestConsumeCodeFallsBackToMemory(t *testing.T) {
+	useVerificationMiniRedis(t)
+	clearVerificationMemoryStore()
+	t.Cleanup(clearVerificationMemoryStore)
+	verificationMutex.Lock()
+	verificationMap[PasswordResetPurpose+"user@example.com"] = verificationValue{code: "memory-token", time: time.Now()}
+	verificationMutex.Unlock()
+
+	assert.True(t, ConsumeCodeWithKey("user@example.com", "memory-token", PasswordResetPurpose))
+	assert.False(t, ConsumeCodeWithKey("user@example.com", "memory-token", PasswordResetPurpose))
+}

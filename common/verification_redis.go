@@ -1,6 +1,8 @@
 package common
 
 import (
+	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"time"
@@ -35,4 +37,31 @@ func redisVerifyCode(key string, code string, purpose string) (matched bool, fou
 
 func redisDeleteVerificationCode(key string, purpose string) error {
 	return RedisDel(redisVerificationKey(key, purpose))
+}
+
+// redisConsumeCode verifies and removes a single-use code. The comparison is
+// constant time; the delete only succeeds while the stored value is still the
+// matched code, so two nodes cannot both consume it.
+func redisConsumeCode(key string, code string, purpose string) (consumed bool, found bool, err error) {
+	redisKey := redisVerificationKey(key, purpose)
+	storedCode, err := RedisGet(redisKey)
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	if subtle.ConstantTimeCompare([]byte(code), []byte(storedCode)) != 1 {
+		return false, true, nil
+	}
+	const script = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`
+	deleted, err := RDB.Eval(context.Background(), script, []string{redisKey}, storedCode).Int()
+	if err != nil {
+		return false, true, err
+	}
+	return deleted == 1, true, nil
 }
