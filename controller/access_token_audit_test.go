@@ -1087,9 +1087,12 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 					assert.Nil(t, status.CreatedAt)
 					if upgrade {
 						assert.Equal(t, model.AccessTokenFingerprint("released-token"), status.TokenRef)
+						// fork (ikun): the upgrade retires leaked plain-text legacy tokens at
+						// once instead of after the 30-day transition (credential_compromise.go).
 						legacyUser, validationErr := model.ValidateAccessToken("released-token")
-						require.NoError(t, validationErr)
-						require.NotNil(t, legacyUser)
+						require.ErrorIs(t, validationErr, model.ErrLegacyAccessTokenRetired)
+						require.Nil(t, legacyUser)
+						assert.Equal(t, model.CredentialCompromiseCutoff, model.LegacyAccessTokenRetireAt())
 						var user model.User
 						require.NoError(t, db.First(&user, 1).Error)
 						assert.Equal(t, 1234, user.Quota)

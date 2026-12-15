@@ -293,7 +293,7 @@ func checkAccessTokenIdentity(tx *gorm.DB, tokenID int, identity AuthSessionIden
 		}
 		return err
 	}
-	if token.Expired(time.Now().Unix()) {
+	if token.Expired(time.Now().Unix()) || token.Retired() { // fork (ikun): Retired, see credential_compromise.go
 		return ErrUserSessionInactive
 	}
 	return nil

@@ -34,7 +34,10 @@ export async function fetchActiveChatKey() {
   }
 
   const items = result.data?.items ?? []
-  const active = items.find((item) => item.status === API_KEY_STATUS.ENABLED)
+  // Keys created before the 2026-12-16 security cutoff are refused by the server.
+  const active = items.find(
+    (item) => item.status === API_KEY_STATUS.ENABLED && !item.retired
+  )
   if (!active) {
     throw new Error('No enabled API keys found. Create or enable one first.')
   }

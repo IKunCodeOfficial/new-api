@@ -20,6 +20,8 @@ const accessTokenMinLifetimeSecs = 60 * 60
 type accessTokenItem struct {
 	model.UserAccessToken
 	Scopes []string `json:"scopes"`
+	// fork-only (ikun): issued before the compromise cutoff and refused.
+	Retired bool `json:"retired"`
 }
 
 type accessTokenCreateRequest struct {
@@ -40,7 +42,7 @@ func newAccessTokenItem(token *model.UserAccessToken) accessTokenItem {
 	if scopes == nil {
 		scopes = []string{}
 	}
-	return accessTokenItem{UserAccessToken: *token, Scopes: scopes}
+	return accessTokenItem{UserAccessToken: *token, Scopes: scopes, Retired: token.Retired()}
 }
 
 // writeAccessTokenError responds with a stable code and a web console message.

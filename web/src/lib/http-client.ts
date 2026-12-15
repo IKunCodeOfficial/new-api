@@ -139,6 +139,16 @@ api.interceptors.response.use(
         })
       }
     }
+    if (
+      status === 403 &&
+      error?.response?.data?.code === 'AUTH_PASSWORD_CHANGE_REQUIRED'
+    ) {
+      // A session issued before the flag was known: show the change screen.
+      const { user, setUser } = useAuthStore.getState().auth
+      if (user && !user.password_change_required) {
+        setUser({ ...user, password_change_required: true })
+      }
+    }
     if (axios.isAxiosError(error)) error.message = getServerErrorMessage(error)
     throw error
   }

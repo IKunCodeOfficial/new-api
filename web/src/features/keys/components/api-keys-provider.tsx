@@ -41,6 +41,7 @@ type ApiKeysContextType = {
   loadingKeys: Record<number, boolean>
   copiedKeyId: number | null
   markKeyCopied: (id: number) => void
+  forgetResolvedKeys: () => void
 }
 
 const ApiKeysContext = React.createContext<ApiKeysContextType | null>(null)
@@ -71,6 +72,12 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
 
   const triggerRefresh = useCallback(() => {
     setRefreshTrigger((prev) => prev + 1)
+  }, [])
+
+  // Revealed keys are cached by id; regeneration replaces every secret.
+  const forgetResolvedKeys = useCallback(() => {
+    setResolvedKeys({})
+    setResolvedKey('')
   }, [])
 
   const resolveRealKey = useCallback(
@@ -171,6 +178,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         loadingKeys,
         copiedKeyId,
         markKeyCopied,
+        forgetResolvedKeys,
       }}
     >
       {children}

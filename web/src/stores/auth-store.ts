@@ -29,6 +29,11 @@ export type UserPermissions = {
 
 export interface AuthUser {
   has_password?: boolean
+  // The account must change its password before using the console.
+  password_change_required?: boolean
+  // 'email': the account must use the emailed reset link, because its current
+  // password may have been cracked from the leaked hash.
+  password_change_method?: 'email' | 'password' | ''
   id: number
   username: string
   display_name?: string

@@ -68,6 +68,9 @@ export function AccessTokenItem(props: AccessTokenItemProps) {
   } else if (token.expires_at * 1000 <= props.now) {
     expiry = <span className='text-destructive'>{t('Expired')}</span>
   }
+  if (token.retired) {
+    expiry = <span className='text-destructive'>{t('Retired')}</span>
+  }
   let lastUsed = t('Never used')
   if (token.last_used_at) {
     lastUsed = t('Last used {{time}}', {

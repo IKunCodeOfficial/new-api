@@ -906,3 +906,55 @@ func TestSecurityAccountUnbindPreservesUsableLoginMethod(t *testing.T) {
 		})
 	}
 }
+
+// fork-only (ikun): an account whose password hash may have leaked cannot
+// replace that password with the possibly cracked current one when it has a
+// mailbox the server can reach; it must use the emailed reset link.
+func TestSecurityAccountLeakedPasswordChangeMethod(t *testing.T) {
+	beforeCutoff := model.CredentialCompromiseCutoff - 24*60*60
+	for _, test := range []struct {
+		name, email, smtpServer, wantMethod string
+		changed                             bool
+	}{
+		{name: "mailbox reachable", email: "leaked@example.com", smtpServer: "smtp.example.com", wantMethod: "email"},
+		{name: "no email bound", smtpServer: "smtp.example.com", wantMethod: "password", changed: true},
+		{name: "mail not configured", email: "leaked@example.com", wantMethod: "password", changed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			user, identity := setupSecurityEnrollmentTest(t)
+			previousSMTP := common.SMTPServer
+			common.SMTPServer = test.smtpServer
+			t.Cleanup(func() { common.SMTPServer = previousSMTP })
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).Updates(map[string]any{
+				"email": test.email, "created_at": beforeCutoff, "password_changed_at": 0,
+			}).Error)
+
+			self, err := model.GetSelfUserById(user.Id)
+			require.NoError(t, err)
+			data := buildSelfUserData(self)
+			assert.Equal(t, true, data["password_change_required"])
+			assert.Equal(t, test.wantMethod, data["password_change_method"])
+
+			proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopePasswordChange}, service.VerificationMethodPassword)
+			request, err := common.Marshal(map[string]string{"password": "password123", "original_password": "enrollment-password"})
+			require.NoError(t, err)
+			response := securityEnrollmentRequest(http.MethodPut, "/api/user/self", string(request), proof, identity, UpdateSelf)
+			var result securityEnrollmentResponse
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			stored, err := model.GetUserById(user.Id, true)
+			require.NoError(t, err)
+			if !test.changed {
+				assert.Equal(t, http.StatusForbidden, response.Code)
+				assert.Equal(t, "AUTH_PASSWORD_RESET_EMAIL_REQUIRED", result.Code)
+				assert.Equal(t, user.Password, stored.Password)
+				assert.True(t, stored.PasswordChangeRequired())
+				return
+			}
+			assert.True(t, result.Success, response.Body.String())
+			assert.False(t, stored.PasswordChangeRequired())
+			self, err = model.GetSelfUserById(user.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "", buildSelfUserData(self)["password_change_method"])
+		})
+	}
+}

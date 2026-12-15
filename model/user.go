@@ -114,6 +114,8 @@ type User struct {
 	AdminPermissions     map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
 	TermsAcceptedAt      int64                      `json:"terms_accepted_at" gorm:"type:bigint;default:0;column:terms_accepted_at"`
 	TermsAccepted        bool                       `json:"terms_accepted" gorm:"-:all"`
+	// fork-only (ikun): when the password was last set; see credential_compromise.go.
+	PasswordChangedAt int64 `json:"-" gorm:"type:bigint;default:0;column:password_changed_at"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -128,6 +130,8 @@ func (user *User) ToBaseUser() *UserBase {
 		Email:       user.Email,
 		AuthVersion: user.AuthVersion,
 		CacheSchema: userCacheSchemaVersion,
+		// fork-only (ikun): see credential_compromise.go.
+		PasswordChangeRequired: user.PasswordChangeRequired(),
 	}
 	return cache
 }
@@ -537,6 +541,7 @@ func GetSelfUserById(id int) (*User, error) {
 		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version",
+		"created_at", "password_changed_at", // fork-only (ikun): PasswordChangeRequired
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword
@@ -674,6 +679,7 @@ func (user *User) prepareForInsert(tx *gorm.DB) error {
 	}
 	var err error
 	user.Password, err = common.HashAccountPassword(user.Password)
+	user.PasswordChangedAt = common.GetTimestamp()
 	return err
 }
 
@@ -857,6 +863,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		if err != nil {
 			return err
 		}
+		user.PasswordChangedAt = common.GetTimestamp()
 	}
 	newUser := *user
 	current := User{}
@@ -929,6 +936,7 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	}
 	if updatePassword {
 		updates["password"] = newUser.Password
+		updates["password_changed_at"] = common.GetTimestamp()
 	}
 
 	current := User{}
@@ -1267,7 +1275,10 @@ func ResetUserPasswordByEmail(email string, password string) error {
 		if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
 			return err
 		}
-		return tx.Model(&User{}).Where("id = ?", user.Id).Update("password", hashedPassword).Error
+		return tx.Model(&User{}).Where("id = ?", user.Id).Updates(map[string]any{
+			"password":            hashedPassword,
+			"password_changed_at": common.GetTimestamp(),
+		}).Error
 	}); err != nil {
 		return err
 	}

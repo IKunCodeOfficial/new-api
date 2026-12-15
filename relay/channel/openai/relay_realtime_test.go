@@ -77,7 +77,7 @@ func startRealtimeSession(t *testing.T, walletQuota int, upstream realtimeUpstre
 	t.Cleanup(func() { common.IsMasterNode = previousMaster })
 	require.NoError(t, model.InitLogDB()) // dialect column quoting (tokens.key)
 	require.NoError(t, db.Create(&model.User{Id: 1, Username: "realtime", Quota: walletQuota, Status: common.UserStatusEnabled, AffCode: "rt01"}).Error)
-	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "realtime", Name: "rt", Status: common.TokenStatusEnabled, UnlimitedQuota: true}).Error)
+	require.NoError(t, db.Create(&model.Token{CreatedTime: model.CredentialCompromiseCutoff, Id: 1, UserId: 1, Key: "realtime", Name: "rt", Status: common.TokenStatusEnabled, UnlimitedQuota: true}).Error)
 	if prepare != nil {
 		prepare(db)
 	}

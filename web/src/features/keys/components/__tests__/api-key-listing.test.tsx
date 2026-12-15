@@ -79,9 +79,11 @@ await i18n.init({
 })
 const clients: QueryClient[] = []
 
-function QuotaTable(props: { apiKey: ApiKey }) {
+function QuotaTable(props: { apiKey: ApiKey; column?: string }) {
   const columns = useApiKeysColumns(now).filter(
-    (column) => column.id === 'quota'
+    (column) =>
+      (column.id ?? (column as { accessorKey?: string }).accessorKey) ===
+      (props.column ?? 'quota')
   )
   const table = useReactTable({
     columns,
@@ -119,7 +121,7 @@ function QuotaTable(props: { apiKey: ApiKey }) {
   )
 }
 
-function renderQuota(apiKey: ApiKey = key) {
+function renderQuota(apiKey: ApiKey = key, column?: string) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, enabled: false } },
   })
@@ -127,7 +129,7 @@ function renderQuota(apiKey: ApiKey = key) {
   return render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
-        <QuotaTable apiKey={apiKey} />
+        <QuotaTable apiKey={apiKey} column={column} />
       </QueryClientProvider>
     </I18nextProvider>
   )
@@ -524,4 +526,15 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
   details = await screen.findByRole('dialog')
   expect(within(details).getByText('192.0.2.1')).toBeVisible()
   expect(within(details).getByText('2001:db8::1')).toBeVisible()
+})
+
+it('marks a key created before the security cutoff as retired instead of its status', () => {
+  renderQuota({ ...key, retired: true }, 'status')
+  expect(screen.getByText('Retired')).toBeInTheDocument()
+  expect(screen.queryByText('Enabled')).not.toBeInTheDocument()
+  cleanup()
+
+  renderQuota({ ...key, retired: false }, 'status')
+  expect(screen.getByText('Enabled')).toBeInTheDocument()
+  expect(screen.queryByText('Retired')).not.toBeInTheDocument()
 })

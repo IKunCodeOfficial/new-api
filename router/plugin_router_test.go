@@ -941,8 +941,8 @@ func TestNativeRouteCredentialFormsAuthenticateThroughTokenAuth(t *testing.T) {
 	user := model.User{Username: "native-auth-user", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
 	require.NoError(t, model.DB.Create(&user).Error)
 	allowedIPs := "10.9.8.0/24"
-	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: "nativeauthkey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
-	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: "nativeiplimited", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, AllowIps: &allowedIPs}).Error)
+	require.NoError(t, model.DB.Create(&model.Token{CreatedTime: model.CredentialCompromiseCutoff, UserId: user.Id, Key: "nativeauthkey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+	require.NoError(t, model.DB.Create(&model.Token{CreatedTime: model.CredentialCompromiseCutoff, UserId: user.Id, Key: "nativeiplimited", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true, AllowIps: &allowedIPs}).Error)
 
 	outer := gin.New()
 	SetTaskPluginProtocolRouter(outer)

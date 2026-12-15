@@ -396,8 +396,14 @@ func migrateDB() error {
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}
+	if err := MarkPasswordlessUsersPasswordChanged(); err != nil { // fork-only (ikun)
+		return fmt.Errorf("mark passwordless users: %w", err)
+	}
 	if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
 		return fmt.Errorf("initialize legacy access token deadline: %w", err)
+	}
+	if err := RetireLegacyAccessTokensAtCompromise(); err != nil { // fork-only (ikun)
+		return fmt.Errorf("retire leaked legacy access tokens: %w", err)
 	}
 	if err := InitializeExternalIdentityClaims(); err != nil {
 		return err

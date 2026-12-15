@@ -523,7 +523,25 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"stripe_customer":   user.StripeCustomer,
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":       permissions,
+		// fork-only (ikun): the dashboard shows the forced password change screen.
+		"password_change_required": user.PasswordChangeRequired(),
+		"password_change_method":   passwordChangeMethod(user),
 	}
+}
+
+// passwordChangeMethod is how an account restricted after the 2026-12-16
+// compromise must replace its password: "email" when it has a mailbox the
+// server can reach, since the current password may have been cracked from the
+// leaked hash and cannot prove ownership; otherwise "password". Empty when no
+// change is required. fork-only (ikun).
+func passwordChangeMethod(user *model.User) string {
+	if !user.PasswordChangeRequired() {
+		return ""
+	}
+	if strings.TrimSpace(user.Email) != "" && common.SMTPServer != "" {
+		return "email"
+	}
+	return "password"
 }
 
 // 计算用户权限的辅助函数
@@ -885,6 +903,12 @@ func UpdateSelf(c *gin.Context) {
 			writeSecurityOperationError(c, err)
 			return
 		}
+		if passwordChangeMethod(current) == "email" { // fork-only (ikun)
+			common.ApiErrorStatus(c, http.StatusForbidden,
+				common.NewMessage("For your account security, reset your password with the link sent to your email"),
+				gin.H{"code": "AUTH_PASSWORD_RESET_EMAIL_REQUIRED"})
+			return
+		}
 		firstPassword := current.Password == ""
 		scope := service.VerificationScopePasswordChange
 		if firstPassword {
@@ -917,6 +941,10 @@ func UpdateSelf(c *gin.Context) {
 			"message": "",
 			"data":    data,
 		})
+		return
+	}
+	if c.GetBool(middleware.PasswordChangeRequiredContextKey) { // fork-only (ikun)
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage(middleware.PasswordChangeRequiredMessage), gin.H{"code": middleware.PasswordChangeRequiredCode})
 		return
 	}
 	if err := cleanUser.Update(false); err != nil {

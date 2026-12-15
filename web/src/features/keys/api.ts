@@ -125,3 +125,12 @@ export async function fetchTokenKeysBatch(ids: number[]): Promise<{
   const res = await api.post('/api/token/batch/keys', { ids })
   return res.data
 }
+
+// Replace the secret of every API key the user owns, keeping each key's
+// settings. The previous secrets stop working immediately.
+export async function regenerateAllApiKeys(): Promise<
+  ApiResponse<{ count: number }>
+> {
+  const res = await api.post('/api/token/regenerate')
+  return res.data
+}

@@ -40,7 +40,7 @@ func ChangeUserPassword(identity AuthSessionIdentity, update *User, firstPasswor
 		if current.Password != "" && common.ValidatePasswordAndHash(update.Password, current.Password) {
 			return common.ErrAccountPasswordSame
 		}
-		changes := map[string]any{"password": hash}
+		changes := map[string]any{"password": hash, "password_changed_at": common.GetTimestamp()}
 		if update.Username != "" {
 			changes["username"] = update.Username
 		}

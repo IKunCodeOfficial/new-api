@@ -116,6 +116,16 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         accessorKey: 'status',
         header: t('Status'),
         cell: ({ row }) => {
+          if (row.original.retired) {
+            return (
+              <StatusBadge
+                label={t('Retired')}
+                variant='danger'
+                copyable={false}
+                className='-ml-1.5'
+              />
+            )
+          }
           const statusConfig =
             API_KEY_STATUSES[row.getValue('status') as number]
           if (!statusConfig) return null

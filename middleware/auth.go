@@ -77,6 +77,9 @@ func authHelper(c *gin.Context, minRole int) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "AUTH_USER_INVALID", common.NewMessage("Unauthorized, invalid user info"))
 		return
 	}
+	if !enforcePasswordChange(c, user) { // fork-only (ikun)
+		return
+	}
 	setDashboardAuthContext(c, user, identity, useAccessToken)
 	if lookup != nil {
 		setAccessTokenContext(c, lookup)
@@ -116,6 +119,13 @@ func TryUserAuth() func(c *gin.Context) {
 		if credentialKind == dashboardCredentialPAT {
 			lookup = requestAccessTokenLookup(c)
 			if user.Status != common.UserStatusEnabled || !enforceAccessTokenRoute(c, lookup, false) {
+				credentialKind = dashboardCredentialUnmatched
+			}
+		}
+		if credentialKind != dashboardCredentialUnmatched {
+			// fork-only (ikun): an account that must change its password stays
+			// anonymous here, so it cannot start account binding flows.
+			if user.PasswordChangeRequired {
 				credentialKind = dashboardCredentialUnmatched
 			}
 		}
@@ -274,6 +284,9 @@ func lookupAccessToken(c *gin.Context, raw string) *accessTokenLookup {
 		// Keep the owner so the rejected attempt is still audited.
 		lookup.err = model.ErrAccessTokenExpired
 	}
+	if lookup.err == nil && token.Retired() { // fork-only (ikun)
+		lookup.err = model.ErrAccessTokenRetired
+	}
 	return lookup
 }
 
@@ -387,8 +400,12 @@ func writeDashboardAuthError(c *gin.Context, err error) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "ACCESS_TOKEN_EXPIRED", common.NewMessage("Unauthorized, the access token has expired"))
 		return
 	}
-	if errors.Is(err, model.ErrLegacyAccessTokenRetired) {
-		abortWithWebMessage(c, http.StatusUnauthorized, "ACCESS_TOKEN_LEGACY_RETIRED", common.NewMessage("Legacy access tokens have been retired. Create a new access token in security settings"))
+	if errors.Is(err, model.ErrLegacyAccessTokenRetired) { // fork (ikun): localized incident notice
+		writeRetiredAccessTokenError(c, "ACCESS_TOKEN_LEGACY_RETIRED")
+		return
+	}
+	if errors.Is(err, model.ErrAccessTokenRetired) { // fork-only (ikun)
+		writeRetiredAccessTokenError(c, "ACCESS_TOKEN_RETIRED")
 		return
 	}
 	if errors.Is(err, service.ErrAuthTokenExpired) {
@@ -443,6 +460,9 @@ func TokenOrUserAuth() func(c *gin.Context) {
 				writeDashboardAuthError(c, err)
 				return
 			}
+			if !enforcePasswordChange(c, user) { // fork-only (ikun)
+				return
+			}
 			setDashboardAuthContext(c, user, identity, false)
 			c.Next()
 			return
@@ -479,6 +499,13 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 				common.SysLog(common.LogText("TokenAuthReadOnly GetTokenByKey database error: %s", err.Error()))
 				common.ApiErrorStatus(c, http.StatusInternalServerError, errors.New(common.TranslateMessage(c, i18n.MsgDatabaseError)))
 			}
+			c.Abort()
+			return
+		}
+
+		if model.TokenKeyRetired(token) { // fork-only (ikun): see model/credential_compromise.go
+			c.Set("id", token.UserId)
+			common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenRetired)))
 			c.Abort()
 			return
 		}
@@ -587,6 +614,11 @@ func TokenAuth() func(c *gin.Context) {
 				common.SysLog(common.LogText("TokenAuth ValidateUserToken database error: %s", err.Error()))
 				abortWithOpenAiMessage(c, http.StatusInternalServerError,
 					common.TranslateMessage(c, i18n.MsgDatabaseError))
+			} else if errors.Is(err, model.ErrTokenRetired) {
+				// fork-only (ikun): "id" is the key owner here, so the message
+				// follows the owner's saved language.
+				abortWithOpenAiMessage(c, http.StatusUnauthorized,
+					common.TranslateMessage(c, i18n.MsgTokenRetired), apiKeyRetiredErrorCode)
 			} else {
 				abortWithOpenAiMessage(c, http.StatusUnauthorized,
 					common.TranslateMessage(c, i18n.MsgTokenInvalid))

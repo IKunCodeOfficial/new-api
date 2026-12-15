@@ -42,6 +42,8 @@ type tokenRequest struct {
 type tokenResponse struct {
 	*model.Token
 	AutoGroups []string `json:"auto_groups"`
+	// fork-only (ikun): the key was created before the compromise cutoff and is refused.
+	Retired bool `json:"retired"`
 }
 
 func maxTokenQuota() int {
@@ -68,7 +70,7 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	if len(autoGroups) == 0 {
 		autoGroups = nil
 	}
-	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
+	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups, Retired: model.TokenKeyRetired(token)}
 }
 
 func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
@@ -572,4 +574,21 @@ func GetTokenKeysBatch(c *gin.Context) {
 	params["returned_ids"] = returnedIDs
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
 	common.ApiSuccess(c, gin.H{"keys": keysMap})
+}
+
+// RegenerateAllTokenKeys replaces the secret of every API key the user owns
+// while keeping each key's settings; the old secrets stop working at once.
+// fork-only (ikun): see model/credential_compromise.go.
+func RegenerateAllTokenKeys(c *gin.Context) {
+	userId := c.GetInt("id")
+	params := tokenAuditParams(c)
+	count, err := model.RegenerateUserTokenKeys(userId)
+	if err != nil {
+		common.SysError(common.LogText("failed to regenerate token keys for user %d: %v", userId, err))
+		common.ApiErrorT(c, "Failed to regenerate API keys")
+		return
+	}
+	params["count"] = count
+	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
+	common.ApiSuccess(c, gin.H{"count": count})
 }
