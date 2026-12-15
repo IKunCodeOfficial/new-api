@@ -86,6 +86,8 @@ export const ERROR_MESSAGES = {
   BATCH_DELETE_FAILED: 'Failed to delete API keys',
   STATUS_UPDATE_FAILED: 'Failed to update API key status',
   REGENERATE_FAILED: 'Failed to regenerate API keys',
+  RETIRED_KEY_STATUS:
+    'Keys created before 2026-12-16 01:00:00 are no longer supported. Click Regenerate All Keys in the top-right corner',
 } as const
 
 // ============================================================================

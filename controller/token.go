@@ -437,6 +437,10 @@ func UpdateToken(c *gin.Context) {
 	}
 	params["name"] = cleanToken.Name
 	previous := *cleanToken
+	if statusOnly != "" && model.TokenKeyRetired(cleanToken) { // fork-only (ikun): see model/credential_compromise.go
+		common.ApiErrorT(c, "Keys created before 2026-12-16 01:00:00 are no longer supported. Click Regenerate All Keys in the top-right corner")
+		return
+	}
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
 			common.ApiErrorT(c, "Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")

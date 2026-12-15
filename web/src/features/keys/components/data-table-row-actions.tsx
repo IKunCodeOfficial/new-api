@@ -53,6 +53,7 @@ import { sendToFluent } from '@/features/chat/lib/send-to-fluent'
 import { encodeChannelConnectionInfo } from '@/lib/channel-connection-info'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { handleServerError } from '@/lib/handle-server-error'
+import { cn } from '@/lib/utils'
 
 import { updateApiKeyStatus } from '../api'
 import { API_KEY_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
@@ -96,6 +97,9 @@ export function DataTableRowActions<TData>({
 
   const hasChatPresets = chatPresets.length > 0
   const toggleLabel = isEnabled ? t('Disable') : t('Enable')
+  const toggleHint = apiKey.retired
+    ? t(ERROR_MESSAGES.RETIRED_KEY_STATUS)
+    : toggleLabel
 
   const handleOpenChatPreset = useCallback(
     async (preset: ChatPreset) => {
@@ -142,6 +146,11 @@ export function DataTableRowActions<TData>({
     event?: React.MouseEvent<HTMLButtonElement>
   ) => {
     event?.stopPropagation()
+    // Keys from before the 2026-12-16 security cutoff can only be regenerated.
+    if (apiKey.retired) {
+      toast.error(t(ERROR_MESSAGES.RETIRED_KEY_STATUS))
+      return
+    }
     const newStatus = isEnabled
       ? API_KEY_STATUS.DISABLED
       : API_KEY_STATUS.ENABLED
@@ -182,18 +191,21 @@ export function DataTableRowActions<TData>({
               size='icon-sm'
               onClick={handleToggleStatus}
               disabled={isTogglingStatus}
+              // Stays focusable and clickable so the reason can be shown.
+              aria-disabled={apiKey.retired || undefined}
               aria-label={toggleLabel}
-              className={
+              className={cn(
                 isEnabled
                   ? 'text-destructive hover:text-destructive'
-                  : 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
-              }
+                  : 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400',
+                apiKey.retired && 'cursor-not-allowed opacity-50'
+              )}
             />
           }
         >
           {statusIcon}
         </TooltipTrigger>
-        <TooltipContent>{toggleLabel}</TooltipContent>
+        <TooltipContent>{toggleHint}</TooltipContent>
       </Tooltip>
 
       <Tooltip>

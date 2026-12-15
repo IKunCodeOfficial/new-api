@@ -422,6 +422,25 @@ it('keeps expired status when the server refuses reactivation', async () => {
   expect(post).not.toHaveBeenCalled()
 })
 
+it.each([
+  [1, 'Disable'],
+  [2, 'Enable'],
+])(
+  'explains instead of toggling status %s of a key created before the security cutoff',
+  async (status, action) => {
+    const { put } = await renderKeysPage(status, { retired: true })
+    const button = screen.getByRole('button', { name: action })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(button)
+    expect(
+      await screen.findByText(
+        'Keys created before 2026-12-16 01:00:00 are no longer supported. Click Regenerate All Keys in the top-right corner'
+      )
+    ).toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+  }
+)
+
 it.each([true, false])(
   'fetches a full key only on explicit copy and honors permission success=%s',
   async (success) => {
