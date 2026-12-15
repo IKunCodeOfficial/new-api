@@ -824,6 +824,7 @@ func verifyAPITokenAudit(t *testing.T) {
 		params                           string
 		initialStatus                    int
 		failWrite, rateLimit, usePAT     bool
+		retired                          bool
 	}{
 		{name: "create", method: "POST", path: "/", body: `{"name":"created","expired_time":-1,"unlimited_quota":true}`, action: "token.create", success: true},
 		{name: "invalid create", method: "POST", path: "/", body: `{"name":"attempt","remain_quota":-1}`, action: "token.create", params: `{"name":"attempt"}`},
@@ -841,6 +842,7 @@ func verifyAPITokenAudit(t *testing.T) {
 		{name: "disable", method: "PUT", path: "/?status_only=true", body: `{"id":$id,"status":2}`, action: "token.status_update", success: true, params: `{"id":$id,"name":"owned","from":1,"to":2}`},
 		{name: "enable", method: "PUT", path: "/?status_only=true", body: `{"id":$id,"status":1}`, action: "token.status_update", success: true, params: `{"id":$id,"name":"owned","from":2,"to":1}`, initialStatus: common.TokenStatusDisabled},
 		{name: "expired enable", method: "PUT", path: "/?status_only=true", body: `{"id":$id,"status":1}`, action: "token.status_update", params: `{"id":$id,"name":"owned"}`, initialStatus: common.TokenStatusExpired},
+		{name: "retired key status change", method: "PUT", path: "/?status_only=true", body: `{"id":$id,"status":2}`, action: "token.status_update", params: `{"id":$id,"name":"owned"}`, retired: true},
 		{name: "delete", method: "DELETE", path: "/$id", action: "token.delete", success: true, params: `{"id":$id,"name":"owned"}`},
 		{name: "foreign delete", method: "DELETE", path: "/$other", action: "token.delete", params: `{"id":$other}`},
 		{name: "missing delete", method: "DELETE", path: "/999999", action: "token.delete", params: `{"id":999999}`},
@@ -860,6 +862,9 @@ func verifyAPITokenAudit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			empty := ""
 			owned := &model.Token{UserId: user.Id, Name: "owned", Key: fmt.Sprintf("owned-key-secret-%d", index), Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100, UnlimitedQuota: true, Group: "auto", CrossGroupRetry: true, AutoGroups: `["default"]`, AllowIps: &empty}
+			if !tc.retired {
+				owned.CreatedTime = model.CredentialCompromiseCutoff
+			}
 			if tc.initialStatus != 0 {
 				owned.Status = tc.initialStatus
 			}
@@ -939,6 +944,12 @@ func verifyAPITokenAudit(t *testing.T) {
 			} else {
 				assert.Equal(t, 200, response.Code)
 				assert.Equal(t, tc.success, decodeAPIResponse(t, response).Success)
+				if tc.retired {
+					stored, err := model.GetTokenById(owned.Id)
+					require.NoError(t, err)
+					assert.Equal(t, common.TokenStatusEnabled, stored.Status, "a retired key keeps its status")
+					assert.Contains(t, response.Body.String(), "Click Regenerate All Keys")
+				}
 			}
 			assert.Equal(t, user.Id, operation.UserId)
 			assert.Equal(t, user.Username, operation.Username)
