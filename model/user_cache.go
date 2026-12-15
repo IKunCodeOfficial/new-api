@@ -11,31 +11,34 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const userCacheSchemaVersion = 2
+const userCacheSchemaVersion = 3 // fork (ikun): 3 adds PasswordChangeRequired
 
 type UserBase struct {
-	Id             int    `json:"id"`
-	Group          string `json:"group"`
-	Email          string `json:"email"`
-	Quota          int    `json:"quota"`
-	Status         int    `json:"status"`
-	Role           int    `json:"role"`
-	Username       string `json:"username"`
-	Setting        string `json:"setting"`
-	AuthVersion    int64  `json:"-"`
-	CacheSchema    int    `json:"-"`
-	CacheExpiresAt int64  `json:"-"`
-	CacheMAC       string `json:"-"`
+	Id          int    `json:"id"`
+	Group       string `json:"group"`
+	Email       string `json:"email"`
+	Quota       int    `json:"quota"`
+	Status      int    `json:"status"`
+	Role        int    `json:"role"`
+	Username    string `json:"username"`
+	Setting     string `json:"setting"`
+	AuthVersion int64  `json:"-"`
+	// fork-only (ikun): see credential_compromise.go.
+	PasswordChangeRequired bool   `json:"-"`
+	CacheSchema            int    `json:"-"`
+	CacheExpiresAt         int64  `json:"-"`
+	CacheMAC               string `json:"-"`
 }
 
 func (user UserBase) cacheMAC() (string, error) {
 	user.Quota = 0
 	return authCacheMAC(getUserCacheKey(user.Id), struct {
-		User           UserBase
-		AuthVersion    int64
-		CacheSchema    int
-		CacheExpiresAt int64
-	}{user, user.AuthVersion, user.CacheSchema, user.CacheExpiresAt})
+		User                   UserBase
+		AuthVersion            int64
+		CacheSchema            int
+		CacheExpiresAt         int64
+		PasswordChangeRequired bool // fork-only (ikun): json:"-" hides it from User
+	}{user, user.AuthVersion, user.CacheSchema, user.CacheExpiresAt, user.PasswordChangeRequired})
 }
 
 func (user *UserBase) WriteContext(c *gin.Context) {

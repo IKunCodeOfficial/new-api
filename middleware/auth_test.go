@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -399,7 +400,7 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 			key := "deletedownerkey0123456789abcdefghijklmnopqrstuvwx"
 			require.NoError(t, model.DB.Create(&model.Token{
 				UserId: user.Id, Key: key, Name: "owner key", Status: common.TokenStatusEnabled,
-				ExpiredTime: -1, UnlimitedQuota: true,
+				ExpiredTime: -1, UnlimitedQuota: true, CreatedTime: model.CredentialCompromiseCutoff,
 			}).Error)
 
 			for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
@@ -704,4 +705,179 @@ func TestUserAuthDailyQuotaAndAnalyticsScopes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fork-only (ikun): API keys created before the compromise cutoff are refused
+// with 401 on relay and read-only routes, in the key owner's saved language.
+func TestTokenAuthRejectsKeysCreatedBeforeCompromiseCutoff(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	i18n.SetUserLangLoader(model.GetUserLanguage)
+	t.Cleanup(func() { i18n.SetUserLangLoader(nil) })
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/v1/chat/completions", TokenAuth(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.GET("/api/usage/token", TokenAuthReadOnly(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	request := func(path, key, acceptLanguage string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer sk-"+key)
+		req.Header.Set("Accept-Language", acceptLanguage)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			setupDashboardAuthMiddlewareTest(t)
+			if redisEnabled {
+				useRateLimitMiniRedis(t)
+			}
+			require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+			t.Setenv("LOG_SQL_DSN", "")
+			require.NoError(t, model.InitLogDB())
+
+			for index, tc := range []struct {
+				name, saved, acceptLanguage, want string
+			}{
+				{"saved language beats the header", "en", "zh-CN", "API keys created before 2026-12-16 01:00:00 (Beijing time, UTC+8) can no longer be used"},
+				{"web console traditional chinese code", "zhTW", "en", "北京時間2026年12月16日01:00:00以前的key將不再支援呼叫"},
+				{"no saved language falls back to the header", "", "zh-CN", "北京时间2026年12月16日01:00:00以前的key将不再支持调用"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					user := createMiddlewarePATUser(t, fmt.Sprintf("retired-key-owner-%d", index), fmt.Sprintf("retired-key-owner-pat-%d", index))
+					if tc.saved != "" {
+						require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).Update("setting", `{"language":"`+tc.saved+`"}`).Error)
+					}
+					retiredKey := fmt.Sprintf("retiredkey%d0123456789abcdefghijklmnopqrstuvwxyz", index)
+					currentKey := fmt.Sprintf("currentkey%d0123456789abcdefghijklmnopqrstuvwxyz", index)
+					for key, createdTime := range map[string]int64{retiredKey: model.CredentialCompromiseCutoff - 1, currentKey: model.CredentialCompromiseCutoff} {
+						require.NoError(t, model.DB.Create(&model.Token{
+							UserId: user.Id, Key: key, Name: key, Status: common.TokenStatusEnabled,
+							ExpiredTime: -1, UnlimitedQuota: true, CreatedTime: createdTime,
+						}).Error)
+					}
+
+					for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
+						response := request(path, retiredKey, tc.acceptLanguage)
+						assert.Equal(t, http.StatusUnauthorized, response.Code, path)
+						assert.Contains(t, response.Body.String(), tc.want, path)
+						assert.Equal(t, http.StatusOK, request(path, currentKey, tc.acceptLanguage).Code, path)
+					}
+					assert.Contains(t, request("/v1/chat/completions", retiredKey, tc.acceptLanguage).Body.String(), `"code":"api_key_retired"`)
+				})
+			}
+		})
+	}
+}
+
+// fork-only (ikun): an account whose password may have leaked can only read
+// itself and change its password until it does; optional authentication
+// treats it as anonymous. The flag travels in the cached user snapshot.
+func TestDashboardAuthRestrictsAccountsThatMustChangePassword(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	beforeCutoff := model.CredentialCompromiseCutoff - 24*60*60
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			setupDashboardAuthMiddlewareTest(t)
+			var redisClient *redis.Client
+			if redisEnabled {
+				_, redisClient = useRateLimitMiniRedis(t)
+			}
+			router := gin.New()
+			handler := func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"success": true, "user_id": c.GetInt("id")}) }
+			router.GET("/api/user/self", UserAuth(), handler)
+			router.GET("/api/token/", UserAuth(), handler)
+			router.GET("/optional", TryUserAuth(), handler)
+			request := func(path, credential string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer "+credential)
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, req)
+				return response
+			}
+
+			for _, tc := range []struct {
+				name              string
+				createdAt         int64
+				password          string
+				passwordChangedAt int64
+				startupBackfill   bool
+				restricted        bool
+			}{
+				{name: "password set before the cutoff", createdAt: beforeCutoff, password: "password-hash", restricted: true},
+				{name: "backfill leaves accounts with a password restricted", createdAt: beforeCutoff, password: "password-hash", startupBackfill: true, restricted: true},
+				{name: "password changed at the cutoff", createdAt: beforeCutoff, password: "password-hash", passwordChangedAt: model.CredentialCompromiseCutoff},
+				{name: "account created after the cutoff", password: "password-hash"},
+				{name: "account without a password after the startup backfill", createdAt: beforeCutoff, startupBackfill: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					credential := "must-change-" + strings.ReplaceAll(tc.name, " ", "-")
+					user := createMiddlewarePATUser(t, credential, credential)
+					updates := map[string]any{"password": tc.password, "password_changed_at": tc.passwordChangedAt}
+					if tc.createdAt != 0 {
+						updates["created_at"] = tc.createdAt
+					}
+					require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).Updates(updates).Error)
+					if tc.startupBackfill {
+						require.NoError(t, model.MarkPasswordlessUsersPasswordChanged())
+					}
+
+					assert.Equal(t, http.StatusOK, request("/api/user/self", credential).Code)
+					blocked := request("/api/token/", credential)
+					optional := request("/optional", credential)
+					if tc.restricted {
+						assert.Equal(t, http.StatusForbidden, blocked.Code)
+						assert.Contains(t, blocked.Body.String(), `"code":"AUTH_PASSWORD_CHANGE_REQUIRED"`)
+						assert.Contains(t, optional.Body.String(), `"user_id":0`)
+						if redisClient != nil {
+							// The flag is covered by the cache MAC: clearing it in Redis
+							// invalidates the hash instead of lifting the restriction.
+							require.NoError(t, redisClient.HSet(t.Context(), fmt.Sprintf("user:%d", user.Id), "PasswordChangeRequired", "false").Err())
+							assert.Equal(t, http.StatusForbidden, request("/api/token/", credential).Code)
+						}
+						return
+					}
+					assert.Equal(t, http.StatusOK, blocked.Code)
+					assert.Contains(t, optional.Body.String(), fmt.Sprintf(`"user_id":%d`, user.Id))
+				})
+			}
+		})
+	}
+}
+
+// fork-only (ikun): every dashboard access token issued before the compromise
+// cutoff is refused with a notice in the owner's language asking for a new one.
+func TestAccessTokensIssuedBeforeCompromiseCutoffAreRetired(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	setupDashboardAuthMiddlewareTest(t)
+	gin.SetMode(gin.TestMode)
+	ok := func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"id": c.GetInt("id")}) }
+	router := gin.New()
+	router.GET("/api/user/self", UserAuth(), ok)
+
+	owner := createMiddlewarePATUser(t, "retired-pat-owner", "retiredlegacytoken0123456789abcd")
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", owner.Id).Update("setting", `{"language":"zh-CN"}`).Error)
+	retired, retiredToken := createMiddlewareScopedToken(t, owner.Id, 0, "profile:read")
+	require.NoError(t, model.DB.Model(&model.UserAccessToken{}).Where("id = ?", retiredToken.Id).Update("created_at", model.CredentialCompromiseCutoff-1).Error)
+	current, _ := createMiddlewareScopedToken(t, owner.Id, 0, "profile:read")
+
+	response := middlewareBearerRequest(router, "/api/user/self", retired)
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.Contains(t, response.Body.String(), `"code":"ACCESS_TOKEN_RETIRED"`)
+	assert.Contains(t, response.Body.String(), "以前创建的access token将不再支持调用")
+	assert.Equal(t, http.StatusOK, middlewareBearerRequest(router, "/api/user/self", current).Code)
+	var audit model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("token_ref = ?", model.AccessTokenFingerprint(retired)).Order("id desc").First(&audit).Error)
+	assert.False(t, audit.Success)
+
+	// Legacy plain-text tokens are retired at the cutoff by the upgrade; the
+	// notice still follows the owner's language.
+	require.NoError(t, model.DB.Model(&model.Option{}).Where(&model.Option{Key: "LegacyAccessTokenRetireAt"}).Update("value", fmt.Sprint(time.Now().Unix()+3600)).Error)
+	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
+	require.NoError(t, model.RetireLegacyAccessTokensAtCompromise())
+	assert.Equal(t, model.CredentialCompromiseCutoff, model.LegacyAccessTokenRetireAt())
+	response = middlewareBearerRequest(router, "/api/user/self", "retiredlegacytoken0123456789abcd")
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.Contains(t, response.Body.String(), `"code":"ACCESS_TOKEN_LEGACY_RETIRED"`)
+	assert.Contains(t, response.Body.String(), "请登录控制台，在安全设置中创建新的access token")
 }

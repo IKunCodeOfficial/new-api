@@ -26,6 +26,8 @@ import {
 } from '@/lib/secure-verification'
 
 export interface AccessTokenItem {
+  // Issued before the 2026-12-16 security cutoff; the server refuses it.
+  retired?: boolean
   id: number
   name: string
   token_ref: string

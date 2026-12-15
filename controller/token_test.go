@@ -178,7 +178,7 @@ func seedToken(t *testing.T, db *gorm.DB, userID int, name string, rawKey string
 		Name:           name,
 		Key:            rawKey,
 		Status:         common.TokenStatusEnabled,
-		CreatedTime:    1,
+		CreatedTime:    model.CredentialCompromiseCutoff,
 		AccessedTime:   1,
 		ExpiredTime:    -1,
 		RemainQuota:    100,
@@ -805,6 +805,7 @@ func verifyAPITokenAudit(t *testing.T) {
 	tokenRoutes.POST("/batch", DeleteTokenBatch)
 	tokenRoutes.POST("/batch/daily_quota", SetTokenDailyQuotaBatch)
 	tokenRoutes.POST("/batch/keys", GetTokenKeysBatch)
+	tokenRoutes.POST("/regenerate", RegenerateAllTokenKeys)
 	tokenRoutes.POST("/:id/key", func(c *gin.Context) {
 		if c.GetHeader("X-Test-Limit") != "" {
 			c.AbortWithStatusJSON(429, gin.H{"success": false})
@@ -854,6 +855,7 @@ func verifyAPITokenAudit(t *testing.T) {
 		{name: "batch keys partial and duplicate", method: "POST", path: "/batch/keys", body: `{"ids":[$id,$id,$other,999999]}`, action: "token.key_view_batch", success: true, params: `{"requested_ids":[$id,$id,$other,999999],"total":4,"count":1,"returned_ids":[$id]}`},
 		{name: "batch keys no matches", method: "POST", path: "/batch/keys", body: `{"ids":[$other,999999]}`, action: "token.key_view_batch", success: true, params: `{"requested_ids":[$other,999999],"total":2,"count":0,"returned_ids":[]}`},
 		{name: "empty batch keys", method: "POST", path: "/batch/keys", body: `{"ids":[]}`, action: "token.key_view_batch", params: `{"requested_ids":[],"total":0}`},
+		{name: "regenerate all keys", method: "POST", path: "/regenerate", action: "token.regenerate_all", success: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			empty := ""
@@ -963,6 +965,10 @@ func verifyAPITokenAudit(t *testing.T) {
 				require.NoError(t, model.DB.Where("user_id = ? AND name = ?", user.Id, "created").First(&created).Error)
 				assert.JSONEq(t, fmt.Sprintf(`{"id":%d,"name":"created"}`, created.Id), string(params))
 				assert.NotContains(t, string(params), created.Key)
+			} else if tc.action == "token.regenerate_all" {
+				var ownedCount int64
+				require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", user.Id).Count(&ownedCount).Error)
+				assert.JSONEq(t, fmt.Sprintf(`{"count":%d}`, ownedCount), string(params))
 			} else if tc.params == `{}` {
 				assert.Empty(t, operation.Other.Op.Params)
 			} else {

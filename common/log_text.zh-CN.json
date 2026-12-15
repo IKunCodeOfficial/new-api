@@ -870,5 +870,8 @@
   "zhipu_image_missing_url": "智谱图片接口没有返回 URL",
   "¥%.6f quota": "¥%.6f 额度",
   "＄%.6f quota": "＄%.6f 额度",
-  "plugin scheduled failed: plugin=%s channel_id=%d key_index=%d category=%s": "插件定时任务失败：plugin=%s channel_id=%d key_index=%d category=%s"
+  "plugin scheduled failed: plugin=%s channel_id=%d key_index=%d category=%s": "插件定时任务失败：plugin=%s channel_id=%d key_index=%d category=%s",
+  "failed to invalidate token cache before key regeneration: %s": "重新生成令牌密钥前清理令牌缓存失败: %s",
+  "failed to invalidate token cache after key regeneration: %s": "重新生成令牌密钥后清理令牌缓存失败: %s",
+  "failed to regenerate token keys for user %d: %v": "为用户 %d 重新生成令牌密钥失败: %v"
 }

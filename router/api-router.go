@@ -305,6 +305,7 @@ func SetApiRouter(router *gin.Engine) {
 			tokenRoute.POST("/batch", controller.DeleteTokenBatch)
 			tokenRoute.POST("/batch/keys", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.GetTokenKeysBatch)
 			tokenRoute.POST("/batch/daily_quota", controller.SetTokenDailyQuotaBatch)
+			tokenRoute.POST("/regenerate", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.RegenerateAllTokenKeys) // fork-only (ikun)
 		}
 
 		usageRoute := apiRouter.Group("/usage")

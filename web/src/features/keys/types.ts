@@ -51,6 +51,8 @@ export const apiKeySchema = z.object({
   daily_quota_limit: z.number().optional().default(0),
   daily_quota_used: z.number().optional().default(0),
   allow_user_quota_query: z.boolean().optional().default(false),
+  // Created before the 2026-12-16 security cutoff; the server refuses it.
+  retired: z.boolean().optional(),
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
@@ -120,3 +122,4 @@ export type ApiKeysDialogType =
   | 'batch-delete'
   | 'batch-daily-quota'
   | 'cc-switch'
+  | 'regenerate-all'

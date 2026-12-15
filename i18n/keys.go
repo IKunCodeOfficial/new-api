@@ -14,6 +14,8 @@ const (
 	MsgTokenInvalid           = "token.invalid"
 	MsgTokenNotProvided       = "token.not_provided"
 	MsgTokenStatusUnavailable = "token.status_unavailable"
+	MsgTokenRetired           = "token.retired"              // fork-only (ikun)
+	MsgAccessTokenRetired     = "token.access_token_retired" // fork-only (ikun)
 
 	MsgAuthClientIPUnresolved     = "auth.client_ip_unresolved"
 	MsgAuthTokenIPNotAllowed      = "auth.token_ip_not_allowed"

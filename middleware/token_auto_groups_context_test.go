@@ -20,7 +20,7 @@ func newTokenAutoGroupsContext() *gin.Context {
 
 func TestSetupContextForTokenPreservesCustomAutoGroupsOrder(t *testing.T) {
 	ctx := newTokenAutoGroupsContext()
-	token := &model.Token{Id: 1, UserId: 2, AutoGroups: `["vip","default"]`}
+	token := &model.Token{CreatedTime: model.CredentialCompromiseCutoff, Id: 1, UserId: 2, AutoGroups: `["vip","default"]`}
 
 	require.NoError(t, SetupContextForToken(ctx, token))
 	value, ok := common.GetContextKey(ctx, constant.ContextKeyTokenAutoGroups)
@@ -30,7 +30,7 @@ func TestSetupContextForTokenPreservesCustomAutoGroupsOrder(t *testing.T) {
 
 func TestSetupContextForTokenTreatsStoredEmptyArrayAsInheritance(t *testing.T) {
 	ctx := newTokenAutoGroupsContext()
-	token := &model.Token{Id: 1, UserId: 2, AutoGroups: `[]`}
+	token := &model.Token{CreatedTime: model.CredentialCompromiseCutoff, Id: 1, UserId: 2, AutoGroups: `[]`}
 
 	require.NoError(t, SetupContextForToken(ctx, token))
 	_, ok := common.GetContextKey(ctx, constant.ContextKeyTokenAutoGroups)
@@ -39,7 +39,7 @@ func TestSetupContextForTokenTreatsStoredEmptyArrayAsInheritance(t *testing.T) {
 
 func TestSetupContextForTokenMalformedAutoGroupsFailsClosed(t *testing.T) {
 	ctx := newTokenAutoGroupsContext()
-	token := &model.Token{Id: 1, UserId: 2, AutoGroups: `not-json`}
+	token := &model.Token{CreatedTime: model.CredentialCompromiseCutoff, Id: 1, UserId: 2, AutoGroups: `not-json`}
 
 	require.NoError(t, SetupContextForToken(ctx, token))
 	value, ok := common.GetContextKey(ctx, constant.ContextKeyTokenAutoGroups)

@@ -52,6 +52,7 @@ func TestGetOpenAIVideoRouteRendersJimengTask(t *testing.T) {
 		AuthVersion: 1,
 	}).Error)
 	require.NoError(t, database.Create(&model.Token{
+		CreatedTime:    model.CredentialCompromiseCutoff,
 		Id:             1,
 		UserId:         91,
 		Key:            "jimengfetch",
@@ -156,7 +157,7 @@ func TestGetOpenAIVideoRouteHandsNativeXAITaskToPluginQuery(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Task{}))
 	require.NoError(t, model.DB.Create(&model.User{Id: 92, Username: "xai-fetch-user", Status: common.UserStatusEnabled, Group: "default", Quota: 100}).Error)
-	require.NoError(t, model.DB.Create(&model.Token{UserId: 92, Key: "xaifetch", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+	require.NoError(t, model.DB.Create(&model.Token{CreatedTime: model.CredentialCompromiseCutoff, UserId: 92, Key: "xaifetch", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
 	for taskID, requestPath := range map[string]string{"task_xai_native": "/v1/videos/generations", "task_xai_pinned": "/xai/v1/videos/generations", "task_xai_openai": "/v1/videos"} {
 		task := &model.Task{
 			CreatedAt:  1710000000,
